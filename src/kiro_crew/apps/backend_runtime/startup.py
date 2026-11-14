@@ -36,6 +36,28 @@ logger = logging.getLogger(_FACADE)
 _BOOT_SPAWN_MAX_WORKERS = 8
 
 
+def _shared_agents_dir_owned_elsewhere() -> bool:
+    """Did the shared-home guard leave the agents directory to another data home?
+
+    Asked after a denied app's revocation succeeded, to tell a settled foreign-owner
+    no-op apart from a revocation. An unreadable provenance can reach here only
+    when the agent sweep had no candidates, so the revocation safely removed
+    nothing from that directory.
+    """
+    # Deferred like the bridges import above: the agent facade imports config.loader.
+    from kiro_crew import agent as _agent
+
+    try:
+        shared = _agent._shared_agents_target()
+        if shared is None or _agent.shared_kiro_agents_writable():
+            return False
+        target, own_home = shared
+        return _agent._spec_provenance(target, own_home) == "foreign"
+    except Exception:  # noqa: BLE001 — a log wording question must not crash boot
+        logger.debug("Could not classify the shared agents directory's owner", exc_info=True)
+        return False
+
+
 def start_enabled_app_backends() -> list[str]:
     """Start backends for all enabled apps that declare one.
 
@@ -147,7 +169,14 @@ def start_enabled_app_backends() -> list[str]:
                         name,
                         exc,
                     )
-            if not revoke_failed:
+            if not revoke_failed and _shared_agents_dir_owned_elsewhere():
+                logger.warning(
+                    "Boot resource reconcile: left the shared agents directory untouched "
+                    "for denied app %s: another data home owns it: %s",
+                    name,
+                    denied,
+                )
+            elif not revoke_failed:
                 logger.warning(
                     "Boot resource reconcile: revoked executable resources for "
                     "denied app %s: %s",

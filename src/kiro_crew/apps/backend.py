@@ -1779,6 +1779,7 @@ if _typing.TYPE_CHECKING:
         _BOOT_SPAWN_MAX_WORKERS,
         _preclaim_fixed_ports,
         _rederive_stale_worker_spec,
+        _shared_agents_dir_owned_elsewhere,
         _start_backends_concurrently,
         concurrent,
         list_apps,
