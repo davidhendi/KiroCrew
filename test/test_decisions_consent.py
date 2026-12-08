@@ -1706,8 +1706,11 @@ class TestPointProjection:
         # point somebody scopes inherits the exemption silently. Pinning the lane that
         # the scope governs makes the judge answer the same question every other row
         # answers, and its small-model lane is asserted in ``test_decisions_judge_llm``.
+        # ``model.route`` reads the same patched section and lands on Jev too.
         monkeypatch.setattr(
-            _gate_module(), "_judge_config", lambda config=None: SimpleNamespace(provider="jev")
+            _gate_module(),
+            "_lane_config",
+            lambda config=None, point=None: SimpleNamespace(provider="jev"),
         )
 
         async def _get():
