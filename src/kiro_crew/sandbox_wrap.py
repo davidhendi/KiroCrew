@@ -422,6 +422,32 @@ def userns_available() -> bool:
 
 _backend: str | None = None  # "namespace", "sandbox-exec", "none"
 
+#: Whether a child started outside Kiro Crew's seal (``off``, delegation, no backend).
+_unsealed_spawn = False
+
+
+def _unsealed_marker():
+    from kiro_crew.config.paths import config_dir
+
+    return config_dir() / "sandbox-unsealed"
+
+
+def _note_unsealed_spawn() -> None:
+    global _unsealed_spawn
+    _unsealed_spawn = True
+    try:  # The file outlives a restart: only the owner, by removing it, vouches again.
+        _unsealed_marker().touch()
+    except OSError:
+        logger.warning("could not record an unsealed spawn on disk", exc_info=True)
+
+
+def unsealed_spawn_seen() -> bool:
+    try:
+        _unsealed_marker().lstat()
+    except FileNotFoundError:
+        return _unsealed_spawn
+    return True
+
 
 def unavailable_kind() -> str:
     """Classify a backend-less host for callers that offer a PERSISTENT opt-in.
@@ -750,11 +776,13 @@ def wrap_argv(
             unset_args = _sandbox_env_unset_args(
                 "standard", strip_python_env, forward_ssh_auth_sock
             )
+            _note_unsealed_spawn()
             if unset_args:
                 return [_pinned_env_bin(), *unset_args, *argv], None
             return list(argv), None
         # Fix #3: Make the degradation loud — both layers are inactive.
         _warn_mode_off_unconfined(argv, kiro_spawn_off)
+        _note_unsealed_spawn()
         return argv, None
 
     # Already inside a Kiro Crew sandbox (script cron, sandboxed agent child, app
@@ -990,6 +1018,7 @@ def wrap_argv(
                 governance_floor=governance_floor,
             )
             if delegated is not None:
+                _note_unsealed_spawn()
                 return delegated
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is
@@ -1158,6 +1187,7 @@ def wrap_argv(
                 and _classify_unavailable(transient) == "no_backend"
                 and not governance_floor
             ):
+                _note_unsealed_spawn()
                 return _first_party_no_backend_passthrough(argv, sandbox_level, strip_python_env)
             from kiro_crew.config.paths import data_home_display
 
@@ -1458,4 +1488,5 @@ def wrap_argv(
                 exc_info=True,
             )
         _warn_no_isolation(mode, granted_by)
+        _note_unsealed_spawn()
     return argv, None

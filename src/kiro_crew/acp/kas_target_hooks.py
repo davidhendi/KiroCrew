@@ -32,8 +32,9 @@ matcher on the session agent's entry is not counted as cover.
 The policy's ``hooks`` list judges a hook by its agent's name, so the session
 agent's entry being permitted says nothing about the target's. Each target hook
 must be one the list lets run under the target's own name, numbered or stable,
-stamped with ``spec_origin`` as its own turn stamps it
-(``hook_event_governance.hook_refusal_without_audit``). A refusal, or an answer
+stamped with ``spec_origin`` as its own turn stamps it, and on its event as the
+target's own profile judges it (``hook_event_governance.hook_refusal_without_audit``).
+An entry the two agents' profiles judge differently is two records. A refusal, or an answer
 that cannot be had, leaves the target out. With no ``hooks`` list and the
 capability on, every name is permitted. The projection and the claim-time check
 ask without writing a decision row per hook.
@@ -58,11 +59,15 @@ runs.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 logger = logging.getLogger(__name__)
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 #: An agent's own enabled hooks as :func:`declared_hooks` reads them: its
 #: ``preToolUse`` records and their own-name policy permissions in order, and
@@ -76,6 +81,20 @@ OTHER_EVENT = "other-event"
 NOT_FIRED = "not-fired"
 
 
+def one_profile_snapshot(fn: "Callable[_P, _R]") -> "Callable[_P, _R]":
+    """*fn* builds and compares its records under one ``pinned_profile_snapshot``."""
+
+    @functools.wraps(fn)
+    def pinned(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        from kiro_crew.platform.governance_profiles import pinned_profile_snapshot
+
+        with pinned_profile_snapshot():
+            return fn(*args, **kwargs)
+
+    return pinned
+
+
+@one_profile_snapshot
 def declared_hooks(
     agent: str,
     spec: dict[str, Any],
@@ -108,6 +127,7 @@ def declared_hooks(
             "policy_permitted": _policy_permitted(
                 dataclasses.replace(h, spec_origin=origin), session_key
             ),
+            "surface_event": _surface_event(h, agent, origin, session_key),
         }
         for h in pre
     ]
@@ -115,21 +135,22 @@ def declared_hooks(
 
 
 def _policy_permitted(hook: object, session_key: str) -> bool:
-    """Whether the policy's ``hooks`` list would let *hook* run under its own name.
+    """Whether the policy's events and ``hooks`` lists would let *hook* run under its own name.
 
     Asked as the hook runner asks it, without the decision row a run writes: the
     projection and each claim ask, and neither runs the hook. An answer that
     cannot be had reads as a refusal.
     """
-    from kiro_crew.hook_event_governance import hook_refusal_without_audit
+    from kiro_crew.hook_event_governance import hook_agent, hook_refusal_without_audit
 
     try:
-        return hook_refusal_without_audit(session_key, hook) is None
+        return hook_refusal_without_audit(session_key, hook, hook_agent(hook)) is None
     except Exception:  # noqa: BLE001 - an unproven permission covers nothing
         logger.warning("sub-agent hook policy could not be checked; it covers no sub-agent")
         return False
 
 
+@one_profile_snapshot
 def session_hooks(agent: str, session_key: str) -> OwnHooks | None:
     """The hooks a turn fires from session agent *agent*'s own spec, or ``None``
     when that spec cannot be read.
@@ -180,9 +201,31 @@ def hooks_left_out(own: OwnHooks, cover: list[dict[str, Any]]) -> str:
     if any(not record["policy_permitted"] for record in records):
         return NOT_FIRED
     fired = iter(cover)
-    return RUN if all(any(r == entry for entry in fired) for r in records) else NOT_FIRED
+    return RUN if all(any(_covers(e, r) for e in fired) for r in records) else NOT_FIRED
 
 
+def _covers(entry: dict[str, Any], record: dict[str, Any]) -> bool:
+    """Whether *entry* covers *record*: the same hook, and where one is judged by the
+    surface alone and the other by a task profile, each passing its event check."""
+    a, b = entry.get("surface_event"), record.get("surface_event")
+    if {**entry, "surface_event": None} != {**record, "surface_event": None}:
+        return False
+    return (a is None) == (b is None) or all(x is not False for x in (a, b))
+
+
+def _surface_event(hook: Any, agent: str, origin: str, session_key: str) -> "bool | None":
+    """``None`` when a task profile decides *hook*, else whether the surface's events list allows it."""
+    from kiro_crew.hook_event_governance import _event_refusal, deciding_agents
+
+    if deciding_agents(agent, origin) != ("",):
+        return None
+    try:
+        return not _event_refusal(session_key, hook.event, agent, origin, fail_closed=True)
+    except Exception:  # noqa: BLE001 - an unproven permission covers nothing
+        return False
+
+
+@one_profile_snapshot
 def unfired_under(agent: str, batch: dict[str, OwnHooks | None], session_key: str) -> list[str]:
     """The agents of *batch* whose own ``preToolUse`` hooks a turn of *agent* would
     not fire, sorted. *batch* maps each agent to its :func:`declared_hooks`, or
@@ -194,6 +237,7 @@ def unfired_under(agent: str, batch: dict[str, OwnHooks | None], session_key: st
     return sorted(name for name, own in others.items() if own is None or hooks_left_out(own, cover))
 
 
+@one_profile_snapshot
 def native_targets_stale(
     provider: Any, agent: str, session_key: str, *, project_hooks: bool = True
 ) -> bool:

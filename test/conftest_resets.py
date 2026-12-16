@@ -9,6 +9,7 @@ see the import block there. Plain module, never collected.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 import warnings
 
@@ -125,6 +126,24 @@ def _fresh_reexec_environment(_floor_monkeypatch):
     _floor_monkeypatch.setattr(platform_compat_runtime, "_KEPT_FOR_REEXEC", fresh)
     _floor_monkeypatch.setattr(agent_socket, "_recorded", False)
     _floor_monkeypatch.setattr(agent_socket, "_boot_socket", None)
+
+
+@per_test_guard
+def _no_unsealed_spawn_carried_over(request, _floor_monkeypatch):
+    """Start every test with no child noted as started outside the seal, in memory or on
+    disk, so an earlier test's ``off`` spawn cannot unseal a later test's host."""
+    import tempfile
+    from pathlib import Path
+
+    from kiro_crew import sandbox_wrap
+
+    marker = Path(tempfile.gettempdir()) / f"kc-unsealed-{abs(hash(request.node.nodeid))}"
+    marker.unlink(missing_ok=True)
+    _floor_monkeypatch.setattr(sandbox_wrap, "_unsealed_spawn", False, raising=False)
+    _floor_monkeypatch.setattr(sandbox_wrap, "_unsealed_marker", lambda: marker, raising=False)
+    yield
+    with contextlib.suppress(OSError):  # a test may still have ``os.unlink`` patched
+        marker.unlink(missing_ok=True)
 
 
 @per_test_guard
