@@ -193,6 +193,12 @@ class _FakePool:
     def unreserve(self, _key: object) -> None:
         pass
 
+    def note_registration(self, _key: object, **_how: object) -> None:
+        pass
+
+    def end_registration(self, _key: object) -> None:
+        pass
+
 
 @pytest.fixture(autouse=True)
 def _clean_index() -> Any:
@@ -947,6 +953,99 @@ async def test_conn_index_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     await task
     for pid in _ANCESTORS:
         assert pid not in gw._CONN_INDEX
+
+
+class _RegistrationPool(_FakePool):
+    """Records what the handler tells the pool about each Register."""
+
+    def __init__(self) -> None:
+        self.notes: list[tuple[str, dict[str, Any]]] = []
+        self.ends: list[str] = []
+
+    def note_registration(self, key: Any, **how: Any) -> None:
+        self.notes.append((key.binary_version, how))
+
+    def end_registration(self, key: Any) -> None:
+        self.ends.append(key.binary_version)
+
+
+@pytest.mark.parametrize(
+    ("extra", "how"),
+    [
+        ({"poolable": True}, {"chose_build": True, "rehashed": False, "replaces": None}),
+        (
+            {"poolable": True, "reconnect": True},
+            {"chose_build": False, "rehashed": True, "replaces": None},
+        ),
+        (
+            {"poolable": True, "reconnect": True, "build_changed_from": "cafe"},
+            {"chose_build": False, "rehashed": True, "replaces": "cafe"},
+        ),
+        (
+            {"poolable": True, "resource_holder": True},
+            {"chose_build": False, "rehashed": False, "replaces": None},
+        ),
+        ({}, None),
+    ],
+    ids=["new-pooled-chat", "reconnect", "reconnect-new-build", "resource-holder", "private"],
+)
+@pytest.mark.asyncio
+async def test_each_pooled_register_tells_the_pool_what_it_chose(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any], how: Optional[dict[str, Any]]
+) -> None:
+    """The pool tells older builds from the one new chats chose. A new chat chose
+    its build; a reconnect hashed its binary again and names the build it moved
+    from; a resource holder replays a stored Register and chose nothing; a
+    private stub is not pooled. Each pooled connection is counted until it ends,
+    so the pool keeps the record while its backend is still to come."""
+    fb, _ = _patch_env(monkeypatch)
+    pool = _RegistrationPool()
+
+    reader = _QueueReader()
+    reader.feed({**_register(""), **extra})
+    reader.feed(_CALL)
+    task = asyncio.create_task(
+        gw._handle_connection(
+            reader, _RecordingWriter(), pool=pool, resolver=object(),
+            socket_path=Path("/tmp/cp.sock"), hot_keys=None,
+        )
+    )
+    await await_until(fb.forwarded, what="the forwarded call")
+    ends_while_live = list(pool.ends)
+    reader.eof()
+    await asyncio.wait_for(task, timeout=default_timeout())
+
+    assert pool.notes == ([("deadbeef", how)] if how is not None else [])
+    assert ends_while_live == []
+    assert pool.ends == (["deadbeef"] if how is not None else [])
+
+
+@pytest.mark.asyncio
+async def test_a_register_that_fails_before_the_bridge_ends_its_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pooled Register whose ``registered`` reply cannot be written leaves the
+    pool's count where it was, so a dead connection never pins a record."""
+    _patch_env(monkeypatch)
+    pool = _RegistrationPool()
+
+    class _BrokenWriter(_RecordingWriter):
+        def write(self, b: bytes) -> None:
+            raise ConnectionResetError("peer went away")
+
+    reader = _QueueReader()
+    reader.feed({**_register(""), "poolable": True})
+    with pytest.raises(ConnectionResetError):
+        await asyncio.wait_for(
+            gw._handle_connection(
+                reader, _BrokenWriter(), pool=pool, resolver=object(),
+                socket_path=Path("/tmp/cp.sock"), hot_keys=None,
+            ),
+            timeout=default_timeout(),
+        )
+
+    assert [v for v, _ in pool.notes] == ["deadbeef"]
+    assert pool.ends == ["deadbeef"]
 
 
 def test_register_pids_legacy_and_garbage() -> None:

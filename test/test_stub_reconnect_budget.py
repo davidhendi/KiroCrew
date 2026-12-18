@@ -278,6 +278,35 @@ async def test_a_reconnect_marks_its_register_and_records_no_metric(monkeypatch)
     assert session.reconnects == 1
 
 
+@pytest.mark.asyncio
+async def test_every_reconnect_attempt_carries_the_build_change_mark(monkeypatch) -> None:
+    """The mark rides on each handshake attempt, so the daemon that finally admits
+    one sees it; the daemon's compare against the earlier build keeps a retry
+    from overwriting a later record."""
+    mark = "build_changed_from"
+    clock = _install_clock(monkeypatch)
+    inner = _absent_until(clock, back_at=5.0)
+    payloads: list[dict] = []
+
+    async def _hs(socket_path: str, payload: dict):
+        payloads.append(dict(payload))
+        return await inner(socket_path, payload)
+
+    monkeypatch.setattr(stub_mod, "handshake", _hs)
+    attached = await stub_mod._reconnect(
+        "unused",
+        {"stub_uuid": "u", "binary_version": "v2", mark: "v1"},
+        _session_with_captured_init(),
+        asyncio.Event(),
+        poolable=True,
+        pool_label="probe:fake",
+    )
+
+    assert attached is not None
+    assert len(payloads) >= 2
+    assert {p.get(mark) for p in payloads} == {"v1"}
+
+
 # --- (c) but the budget is still finite --------------------------------------
 
 

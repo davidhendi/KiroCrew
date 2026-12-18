@@ -62,6 +62,26 @@ STUB_MODULE = "kiro_crew.mcp_gateway.stub"
 #: here for the same reason as :data:`STUB_MODULE`: the harness and the stub read it.
 STUB_DROP_TOOL_ANNOTATIONS_ENV = "KIROCREW_STUB_DROP_TOOL_ANNOTATIONS"
 
+#: Register field a reconnecting stub sets only when its rehashed
+#: ``binary_version`` differs from the build it registered before; the value is
+#: that earlier build. The daemon records the new build as current only while its
+#: record still names this value, so a retry of the same payload cannot overwrite
+#: a later choice of another build (``BackendPool.note_registration``). It lives
+#: here for the same reason as :data:`STUB_MODULE`: the stub writes it and the
+#: daemon reads it.
+BUILD_CHANGED_FROM_FIELD = "build_changed_from"
+
+#: The ``binary_version`` token ``stub_register._binary_version`` returns for a
+#: binary it could not read, as during an install. A token that starts with it
+#: names no build, whatever follows its first ``+`` (the interpreter's token
+#: behind an unreadable or missing script, a Kiro Crew server's code fingerprint).
+UNREADABLE_BUILD = "unknown"
+
+
+def is_readable_build(binary_version: object) -> bool:
+    """Whether ``binary_version`` names a build rather than :data:`UNREADABLE_BUILD`."""
+    return isinstance(binary_version, str) and binary_version.split("+", 1)[0] != UNREADABLE_BUILD
+
 
 def is_gateway_supported() -> bool:
     """Return ``True`` if the shared MCP gateway broker can run on this OS.

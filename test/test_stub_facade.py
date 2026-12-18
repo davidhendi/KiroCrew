@@ -42,6 +42,9 @@ from kiro_crew import _facade_mirror
 from kiro_crew.mcp_gateway import stub, stub_link
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
+#: The Register field a reconnect sets when its rehash moved to another build.
+_BUILD_CHANGED_FROM = "build_changed_from"
+
 _OWNERS = tuple(importlib.import_module(name) for name in stub._STUB_OWNERS)
 _SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -419,6 +422,76 @@ async def test_a_payload_rebuild_failure_keeps_the_previous_payload(run: _Run) -
     assert run.reconnect_payloads == [run.built[0]]
     assert run.reconnect_payloads[0] is run.built[0]
     assert ("bridge", "reader-2", False) in run.events
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_marks_the_build_its_rehash_moved_to(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stub registered v1; the binary is v2 by its first reconnect, so that
+    Register names v1 as the build it moved from. The next reconnect is on v2
+    again and carries no mark, so the daemon never takes it for a new choice."""
+    builds = iter(["v1", "v2", "v2"])
+
+    def build_register_payload(args: argparse.Namespace) -> dict[str, Any]:
+        run.built.append({"stub_uuid": "uuid-1", "binary_version": next(builds)})
+        return run.built[-1]
+
+    monkeypatch.setattr(stub, "build_register_payload", build_register_payload)
+    run.bridges = [
+        {"reason": "socket_eof", "init": b'{"id": 1}\n'},
+        {"reason": "socket_eof"},
+        {"reason": "stdin_eof"},
+    ]
+    run.reattach = [
+        ("reader-2", "writer-2", {"capabilities": []}, "uuid-2"),
+        ("reader-3", "writer-3", {"capabilities": []}, "uuid-3"),
+    ]
+    assert await run() == 0
+    assert [p.get(_BUILD_CHANGED_FROM) for p in run.reconnect_payloads] == ["v1", None]
+    assert [p["binary_version"] for p in run.reconnect_payloads] == ["v2", "v2"]
+
+
+def test_the_build_change_mark_names_only_a_changed_build() -> None:
+    """A payload kept after a failed rebuild is the same object, and an earlier
+    reconnect's mark never rides on an unchanged build."""
+    rehashed = {"binary_version": "v2", "server_name": "a"}
+    kept_from_last_reconnect = {**rehashed, _BUILD_CHANGED_FROM: "v1"}
+
+    assert stub._mark_build_change(rehashed, "v1") == {**rehashed, _BUILD_CHANGED_FROM: "v1"}
+    assert stub._mark_build_change(rehashed, "v2") is rehashed
+    assert stub._mark_build_change(kept_from_last_reconnect, "v2") == rehashed
+    assert stub._mark_build_change(rehashed, None) is rehashed
+    unreadable = {"binary_version": "unknown", "server_name": "a"}
+    assert stub._mark_build_change(unreadable, "v1") is unreadable
+    assert stub._mark_build_change(rehashed, "unknown+fp") is rehashed
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_rehash_neither_marks_nor_resets_the_registered_build(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The binary is mid-install at the first reconnect, so the rehash names no
+    build and carries no mark; the next reconnect, on v2, marks the move from v1,
+    the build this stub last registered that named one."""
+    builds = iter(["v1", "unknown", "v2"])
+
+    def build_register_payload(args: argparse.Namespace) -> dict[str, Any]:
+        run.built.append({"stub_uuid": "uuid-1", "binary_version": next(builds)})
+        return run.built[-1]
+
+    monkeypatch.setattr(stub, "build_register_payload", build_register_payload)
+    run.bridges = [
+        {"reason": "socket_eof", "init": b'{"id": 1}\n'},
+        {"reason": "socket_eof"},
+        {"reason": "stdin_eof"},
+    ]
+    run.reattach = [
+        ("reader-2", "writer-2", {"capabilities": []}, "uuid-2"),
+        ("reader-3", "writer-3", {"capabilities": []}, "uuid-3"),
+    ]
+    assert await run() == 0
+    assert [p.get(_BUILD_CHANGED_FROM) for p in run.reconnect_payloads] == [None, "v1"]
 
 
 @pytest.mark.asyncio

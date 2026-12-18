@@ -23,6 +23,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Optional
 
+from kiro_crew.mcp_gateway import BUILD_CHANGED_FROM_FIELD
 from kiro_crew.mcp_gateway.daemon.identity import _StubConn
 from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.mcp_gateway.resource_subscription_store import (
@@ -61,13 +62,14 @@ def track_live_conn(
     """
     conn.private_backend = private_backend
     conn.resource_holder = bool(register.get(RESOURCE_HOLDER_FIELD))
-    # Measured as it is kept, without its per-connection uuid, token and
-    # reconnect mark, so the daemon, the service and the store measure one
-    # size. A shallow copy: nothing nested is copied before the bound is checked.
+    # Measured as it is kept, without its per-connection uuid, token,
+    # reconnect mark and build-change mark, so the daemon, the service and the
+    # store measure one size, and a holder replaying it never claims a build
+    # change. A shallow copy: nothing nested is copied before the bound is checked.
     retained = {
         key: value
         for key, value in register.items()
-        if key not in ("stub_uuid", "stub_session_token", "reconnect")
+        if key not in ("stub_uuid", "stub_session_token", "reconnect", BUILD_CHANGED_FROM_FIELD)
     }
     if agent_name is not None and "agent_name" in retained:
         retained["agent_name"] = agent_name

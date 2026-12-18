@@ -2673,6 +2673,36 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   `admission.derive_resident_ceiling`: `max_backends`, raised to the number of
   stubbed servers when that is higher, because every stubbed server needs one
   pooled backend and the ones past the cap lost their tools in every chat.
+  The cap counts pool keys without their `binary_version`
+  (`PoolKey.without_build`), so only each server's newest build takes a slot. A
+  binary upgrade re-keys a server while long-lived stubs stay attached to the old
+  backend, and counting every build let those older builds refuse the new one, so
+  new chats lost the server's tools. An older build is an entry whose build
+  differs from the one the in-memory record names for its build-free key (read
+  by `_superseded_locked`), and no new chat reaches it. The connection handler
+  calls `BackendPool.note_registration` for every admitted pooled Register and
+  `end_registration` when that connection ends; the pool's own respawns never
+  call it. A new chat's Register writes its build. A reconnecting stub hashes
+  its binary again and marks the Register `build_changed_from` (the build it
+  registered before) when the build changed; its build is written only when
+  there is no record or the record still names that earlier build, so a plain
+  reconnect never overwrites a record and a retry of an older payload cannot
+  overwrite a later choice of another build. A
+  resource holder's replayed Register writes nothing, and neither does a build
+  the stub could not read (`binary_version` `unknown`, mid-install). A record is
+  dropped only once its key has no entry, no pending slot and no live
+  connection. So at the cap,
+  `_make_room_locked` LRU-evicts idle older builds first. It then admits a new
+  build of a server already counted, or another server while fewer than
+  `max_backends` are counted. Only for a server with no slot at a full count does
+  it evict another server's idle backend, and only one that is the sole entry
+  counting for its slot, pending slots included, since evicting any other frees
+  nothing. An older build is also released as
+  soon as its last stub disconnects (`release_if_superseded`, from the connection
+  teardown), and the idle sweep removes the rest on every pass, kept-alive
+  servers included, so an older build never holds a `HostBudget` charge the next
+  spawn needs for longer than one sweep. The pool can hold more entries than
+  `max_backends` while older builds still serve open chats.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held

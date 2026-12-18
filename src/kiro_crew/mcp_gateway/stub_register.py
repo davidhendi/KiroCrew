@@ -315,12 +315,19 @@ def _pool_binary_identity(
     for arg in target_args:
         if not arg or arg.startswith("-") or not arg.lower().endswith(_SCRIPT_SUFFIXES):
             continue
-        path = os.path.join(work_dir, arg)
-        if os.path.isfile(path):
-            file_parts.append(_binary_version(os.path.abspath(path)))
+        if _names_a_url(arg):
+            continue
+        # Hashed even when it is not a file: a script missing mid-update, a
+        # dangling link or a directory then reads as unreadable, not as no script.
+        file_parts.append(_binary_version(os.path.abspath(os.path.join(work_dir, arg))))
+    # With an unreadable part the token keeps the unreadable prefix
+    # (``mcp_gateway.UNREADABLE_BUILD``), so the pool never takes it for a new
+    # build and keeps the last readable build current. Its suffix still hashes
+    # every part in order, placeholders included, so an edit to a readable
+    # script or the interpreter still re-keys the pool.
     if file_parts:
-        joined = "\0".join([base, *file_parts])
-        base = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:24]
+        digest = hashlib.sha256("\0".join([base, *file_parts]).encode("utf-8")).hexdigest()[:24]
+        base = f"unknown+{digest}" if "unknown" in (base, *file_parts) else digest
     # Two ways a target runs Kiro Crew's own code: one of the reserved
     # subcommands, or the gateway interpreter pinned by ``apps/bridges_mcp.py``
     # with ``-m kiro_crew...`` / the deps_boot shim in argv
@@ -340,6 +347,19 @@ def _pool_binary_identity(
     # The generation stays argv-selected: only a managed subcommand runs the
     # daemon-generation check, so an install-code app bridge reports none.
     return f"{base}+{fingerprint}", (fingerprint if managed else "")
+
+
+def _names_a_url(arg: str) -> bool:
+    """Whether ``arg`` starts with a URL or module-specifier scheme
+    (``https:``, ``jsr:``, ``npm:``), which no file under ``work_dir`` can be.
+    One letter before the colon is a Windows drive, not a scheme."""
+    scheme, colon, _ = arg.partition(":")
+    return (
+        bool(colon)
+        and len(scheme) > 1
+        and scheme[0].isalpha()
+        and all(ch.isalnum() or ch in "+.-" for ch in scheme)
+    )
 
 
 def pool_binary_version(command: str, target_args: list[str]) -> str:

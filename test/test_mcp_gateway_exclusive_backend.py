@@ -558,6 +558,12 @@ class _RecordingPool:
     def unreserve(self, key: Any) -> None:
         self.unreserved.append(key)
 
+    def note_registration(self, _key: Any, **_how: Any) -> None:
+        pass
+
+    def end_registration(self, _key: Any) -> None:
+        pass
+
     async def release_exclusive(self, _stub_uuid: str) -> None:
         return None
 

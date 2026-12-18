@@ -160,13 +160,64 @@ def test_a_launch_naming_no_file_keeps_its_key(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "args",
-    [["-m", "http.server"], ["-c", "pass"], ["missing.py"], ["", "--stdio"]],
-    ids=["module", "code", "missing-file", "flags-only"],
+    [["-m", "http.server"], ["-c", "pass"], ["", "--stdio"]],
+    ids=["module", "code", "flags-only"],
 )
 def test_arguments_naming_no_file_keep_the_command_token(tmp_path: Path, args: list[str]) -> None:
     version, generation = stub_register._pool_binary_identity(sys.executable, args, str(tmp_path))
     assert version == stub_register.binary_fingerprint(sys.executable)
     assert generation == ""
+
+
+def test_a_missing_script_names_no_build_but_still_sees_the_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A script argument with no file behind it (mid-update) is unreadable, so the
+    pool never takes it for a new build; an interpreter change still re-keys it."""
+    version, _ = stub_register._pool_binary_identity(sys.executable, ["missing.py"], str(tmp_path))
+    assert version.startswith("unknown+")
+    real = stub_register._binary_version
+    monkeypatch.setattr(
+        stub_register,
+        "_binary_version",
+        lambda path: "other-interpreter" if path == sys.executable else real(path),
+    )
+    changed, _ = stub_register._pool_binary_identity(sys.executable, ["missing.py"], str(tmp_path))
+    assert changed.startswith("unknown+") and changed != version
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "unreadable"),
+    [
+        (sys.executable, ["server.py", "--include", "*.py"], None),
+        ("/nonexistent/python9", ["server.py"], None),
+        (sys.executable, ["server.py", "plugin.py"], "plugin.py"),
+    ],
+    ids=["literal-glob-argument", "unreadable-interpreter", "one-unreadable-script"],
+)
+def test_an_edit_to_a_readable_script_rekeys_beside_an_unreadable_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, args: list[str], unreadable: Any
+) -> None:
+    """One unreadable part (a literal ``*.py`` filter with no file, an interpreter
+    that cannot be read, a script mid-update) keeps the token unreadable but must
+    not hide an edit to the readable script: new chats get a new key, not the
+    backend still running the old code."""
+    script = tmp_path / "server.py"
+    _write_server(script, ["alpha"])
+    if unreadable is not None:
+        blocked = os.path.abspath(str(tmp_path / unreadable))
+        (tmp_path / unreadable).write_text("pass\n", encoding="utf-8")
+        real = stub_register._binary_version
+        monkeypatch.setattr(
+            stub_register,
+            "_binary_version",
+            lambda path: "unknown" if path == blocked else real(path),
+        )
+    before, _ = stub_register._pool_binary_identity(command, args, str(tmp_path))
+    _write_server(script, ["alpha", "beta"])
+    after, _ = stub_register._pool_binary_identity(command, args, str(tmp_path))
+    assert before.startswith("unknown+") and after.startswith("unknown+")
+    assert after != before, "an edited script must not share the old script's key"
 
 
 @pytest.mark.parametrize("data_name", ["data.db", "settings.json", "notes"])

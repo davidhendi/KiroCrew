@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
+from kiro_crew.mcp_gateway import BUILD_CHANGED_FROM_FIELD
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import hazards, socketsec
 from kiro_crew.mcp_gateway.admission import QUEUED_KEEPALIVE_SECS, Admission
@@ -73,6 +74,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
@@ -584,6 +586,20 @@ async def _handle_connection(
         )
         return
     caller = conn.caller
+    # The pool records which build new chats chose, to tell older builds apart,
+    # and keeps that record while this connection lives. A new chat chose this
+    # build. A reconnecting stub hashed its binary again and marks a changed
+    # build. A resource holder replays a stored Register and chose nothing.
+    if not exclusive_stub_uuid:
+        holder = register.get(RESOURCE_HOLDER_FIELD) is True
+        reconnect = register.get("reconnect") is True
+        changed_from = register.get(BUILD_CHANGED_FROM_FIELD)
+        pool.note_registration(
+            pool_key,
+            chose_build=not holder and not reconnect,
+            rehashed=not holder and reconnect,
+            replaces=changed_from if isinstance(changed_from, str) else None,
+        )
 
     def _queue_session() -> str:
         # Read at each gate snapshot, not now: a claim can name this
@@ -679,7 +695,9 @@ async def _handle_connection(
     except BaseException:
         # No backend has been acquired yet. Undo only this registration's
         # resources: releasing by UUID could reap an overlapping connection's
-        # private backend. Both discards are synchronous, even under cancellation.
+        # private backend. Every discard is synchronous, even under cancellation.
+        if not exclusive_stub_uuid:
+            pool.end_registration(pool_key)
         _conn_index_discard(conn)
         if _probe is not None:
             _stub_probe_discard(_probe)
@@ -1196,6 +1214,8 @@ async def _handle_connection(
                 await _write_json_line(writer, _jsonrpc_error(msg, f"forward failed: {exc}"))
                 return
     finally:
+        if not exclusive_stub_uuid:
+            pool.end_registration(pool_key)
         await _teardown_connection(conn, _probe, backend, writer_task, pool, stub_uuid)
 
 
@@ -1268,6 +1288,11 @@ async def _teardown_connection(
                 exc_info=True,
             )
         remaining = await backend.detach_stub(stub_uuid)
+        if remaining == 0:
+            try:
+                await pool.release_if_superseded(backend)
+            except Exception:
+                logger.warning("releasing an older build for %s failed", stub_uuid, exc_info=True)
         if cancelled:
             logger.info(
                 "stub %s detached with %d in-flight request(s) %s -> cancelled; refcount=%d",

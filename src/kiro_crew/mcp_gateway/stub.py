@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from kiro_crew import _facade_mirror
 from kiro_crew.executors import configure_default_executor, subprocess_executor
-from kiro_crew.mcp_gateway import STUB_MODULE
+from kiro_crew.mcp_gateway import BUILD_CHANGED_FROM_FIELD, STUB_MODULE, is_readable_build
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags, format_pool_label
 from kiro_crew.mcp_gateway.stub_bridge import (
     StubSession,
@@ -563,6 +563,21 @@ def _attested_control_plane(args: argparse.Namespace) -> bool:
         return False
 
 
+def _mark_build_change(payload: dict, last_build: object) -> dict:
+    """``payload`` for a reconnect, carrying :data:`BUILD_CHANGED_FROM_FIELD`
+    only when its build differs from ``last_build``, the build last registered,
+    and both name a build. The same object comes back when there is nothing to
+    mark or unmark."""
+    build = payload.get("binary_version")
+    changed = is_readable_build(last_build) and is_readable_build(build) and build != last_build
+    if not changed and BUILD_CHANGED_FROM_FIELD not in payload:
+        return payload
+    marked = {k: v for k, v in payload.items() if k != BUILD_CHANGED_FROM_FIELD}
+    if changed:
+        marked[BUILD_CHANGED_FROM_FIELD] = last_build
+    return marked
+
+
 #: What the Kiro CLI harness sets on every kiro-cli it starts, so the stubs that
 #: kiro-cli starts inherit it: ``acp.types.KIRO_CLI_CLIENT_APPLICATION_ENV`` and
 #: its value, spelled out because ``acp.types`` imports the agent SDK, which a
@@ -824,6 +839,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )
+    # The last build this stub registered that names a build, for the reconnect's
+    # build-change mark: an unreadable rehash in between does not reset it.
+    registered_build = payload.get("binary_version")
     while True:
         # Warm-pool caller repair: if we registered without a session key (the
         # kiro-cli was pool-spawned before its session was claimed), watch for
@@ -946,6 +964,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             logger.warning(
                 "stub reconnect: keeping the previous register payload (%s)", exc
             )
+        # The rehash can name a newer build than this stub registered; the mark
+        # tells the daemon this chat moved to it.
+        payload = _mark_build_change(payload, registered_build)
 
         await alog_fallback(f"bridge_lost_{session.reason}", stub_uuid, pool_label, args)
         attached = await _reconnect_while_draining(
@@ -965,6 +986,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             )
             break
         reader, writer, registered, stub_uuid = attached
+        if is_readable_build(payload.get("binary_version")):
+            registered_build = payload.get("binary_version")
         # The audit and log records must name the registration that is actually
         # live: the reconnect loop mints one per ATTEMPT, so the payload this
         # frame holds is not necessarily the one that registered.

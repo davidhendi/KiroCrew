@@ -123,13 +123,15 @@ import json
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.mcp_gateway import read_limits
+from kiro_crew.mcp_gateway import is_readable_build, read_limits
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 from kiro_crew.mcp_gateway.hashing import format_pool_label
+from kiro_crew.mcp_gateway.resident_slot import ResidentSlot
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
@@ -349,6 +351,12 @@ class PoolKey:
         payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def without_build(self) -> "PoolKey":
+        """This key with ``binary_version`` blanked: the same server launched the
+        same way, whichever build of its binary. ``max_backends`` counts these,
+        so a server's older builds take no slot beside its newest one."""
+        return replace(self, binary_version="")
+
     def human_readable(self) -> str:
         """Short log-friendly label. NOT collision-resistant — use
         :meth:`stable_hash` as the actual pool dict key.
@@ -375,6 +383,7 @@ class BackendUnavailable(RuntimeError):
 class PoolAtCapacity(RuntimeError):
     """Raised by :meth:`BackendPool.add` when the pool is full and no idle
     backend can be evicted to make room (every slot is actively attached).
+    A new build of a server already in the pool is never refused for this.
     The connection handler turns this into a ``rejected`` reply of class
     ``capacity`` carrying ``retry_after_secs`` and NO ``fallback`` tag: this is
     a property of the host, not of the target, so authorising the stub's own
@@ -439,44 +448,6 @@ class ServerDrain:
     private: int
 
 
-class ResidentSlot:
-    """One ``max_backends`` slot claimed BEFORE its backend is spawned.
-
-    A capacity check that runs only in ``add`` runs AFTER the spawn: under
-    pressure the daemon forks a process it then has to reap, and a stub learns
-    it is refused only after paying for the fork. A slot is taken by
-    :meth:`BackendPool.reserve_resident_slot` while nothing is spawned yet,
-    counts against capacity from that moment, and is CONSUMED by ``add`` when
-    the backend lands (the slot becomes the pool entry). ``release`` gives
-    it back on any failure between the two and is idempotent; releasing a
-    consumed slot is a no-op, since the entry owns the capacity then.
-    """
-
-    __slots__ = ("_pool", "digest", "_state")
-
-    def __init__(self, pool: "BackendPool", digest: str) -> None:
-        self._pool = pool
-        self.digest = digest
-        self._state = "pending"
-
-    @property
-    def pending(self) -> bool:
-        return self._state == "pending"
-
-    @property
-    def consumed(self) -> bool:
-        return self._state == "consumed"
-
-    def _consume(self) -> None:
-        self._state = "consumed"
-
-    def release(self) -> None:
-        if self._state != "pending":
-            return
-        self._state = "released"
-        self._pool._release_resident_slot(self)
-
-
 class BackendPool:
     """Collection of running backends keyed by :meth:`PoolKey.stable_hash`.
 
@@ -522,6 +493,13 @@ class BackendPool:
         # burst of distinct keys cannot all pass ``add``'s door at once; at most
         # one per digest because the per-key spawn lock serialises spawns.
         self._resident_pending: dict[str, ResidentSlot] = {}
+        # Build-free key -> the ``binary_version`` new chats chose last
+        # (:meth:`note_registration`); entries of another build are older
+        # builds. In memory only; a respawn never writes it. Beside it, the
+        # admitted pooled connections still live per build-free key, which keep
+        # a record from being pruned before their backend gets a slot.
+        self._current_builds: dict[PoolKey, str] = {}
+        self._live_registrations: dict[PoolKey, int] = {}
         # Strong refs to fire-and-forget shutdown tasks, each with the backend it
         # reaps. The event loop keeps only a weak reference to a bare create_task,
         # so without this an evicted backend's shutdown task can be GC'd before
@@ -705,7 +683,8 @@ class BackendPool:
         evicted via LRU policy (lowest ``last_used_at``) before insertion.
         A backend with active refcount is NOT a valid eviction target —
         :meth:`_pick_lru_idle_locked` returns ``None`` if every entry is
-        in use, and ``add`` then raises :class:`PoolAtCapacity`. The spawn path
+        in use, and ``add`` then raises :class:`PoolAtCapacity` unless only
+        older builds fill the pool (:meth:`_make_room_locked`). The spawn path
         in :meth:`get_or_create` translates that into a classed ``capacity``
         rejection the stub must WAIT on -- never an authorisation to run the
         backend unpooled, which would put the launch outside every budget.
@@ -741,14 +720,8 @@ class BackendPool:
                 # The capacity check already ran when the slot was reserved,
                 # before the spawn; the slot now becomes the entry.
                 slot._consume()
-            elif len(self._backends) + len(self._resident_pending) >= self._max_backends:
-                evicted = await self._evict_lru_locked()
-                if evicted is None:
-                    self._capacity_rejects += 1
-                    raise PoolAtCapacity(
-                        f"pool at capacity ({self._max_backends}) and no idle "
-                        f"backend to evict for {key.human_readable()}"
-                    )
+            else:
+                await self._make_room_locked(key)
             self._backends[digest] = backend
             self.live_set_changed.set()
             if reserve:
@@ -1067,8 +1040,9 @@ class BackendPool:
         """Claim a ``max_backends`` slot for ``key`` BEFORE spawning into it.
 
         Raises :class:`PoolAtCapacity` when the pool is full of attached or
-        already-claimed entries and no idle one can be LRU-evicted -- with
-        nothing spawned, so the caller has nothing to reap. Idempotent per
+        already-claimed entries and no idle one can be LRU-evicted
+        (:meth:`_make_room_locked`) -- with nothing
+        spawned, so the caller has nothing to reap. Idempotent per
         digest while a claim is pending: the per-key spawn lock means one spawn
         per digest is in flight, and a blue-green retry inside it reuses the
         same slot. A digest that already has a live entry gets a consumed
@@ -1079,20 +1053,51 @@ class BackendPool:
             pending = self._resident_pending.get(digest)
             if pending is not None:
                 return pending
-            slot = ResidentSlot(self, digest)
+            slot = ResidentSlot(self, digest, key.without_build())
             if digest in self._backends:
                 slot._consume()
                 return slot
-            if len(self._backends) + len(self._resident_pending) >= self._max_backends:
-                evicted = await self._evict_lru_locked()
-                if evicted is None:
-                    self._capacity_rejects += 1
-                    raise PoolAtCapacity(
-                        f"pool at capacity ({self._max_backends}) and no idle "
-                        f"backend to evict for {key.human_readable()}"
-                    )
+            await self._make_room_locked(key)
             self._resident_pending[digest] = slot
             return slot
+
+    async def _make_room_locked(self, key: PoolKey) -> None:
+        """Make room for a new entry under ``key`` or raise :class:`PoolAtCapacity`.
+
+        Caller MUST hold ``self._lock``. Only each server's newest build counts
+        (:meth:`PoolKey.without_build`): an upgrade re-keys a server while old
+        stubs stay attached, and counting every build refused the new one. At the
+        cap, idle older builds (:meth:`_superseded_locked`) go first; another
+        server's idle backend goes only for a server with no slot at a full count,
+        and only one whose removal frees a slot.
+        """
+        while (entries := len(self._backends) + len(self._resident_pending)) >= self._max_backends:
+            superseded = self._superseded_locked()
+            if await self._evict_lru_locked(superseded.__contains__) is not None:
+                continue
+            counts = Counter(b.pool_key.without_build() for b in self._backends.values())
+            counts.update(s.key for s in self._resident_pending.values())
+            if key.without_build() in counts or len(counts) < self._max_backends:
+                logger.info(
+                    "pool holds %d entries (cap %d) with no idle older build; admitting "
+                    "%s, since older builds of a server take no slot of their own",
+                    entries,
+                    self._max_backends,
+                    key.human_readable(),
+                )
+                return
+            # Only an entry that is the sole one counting for its slot (pending
+            # slots included) frees a slot; evicting any other frees nothing.
+            sole = {d for d, b in self._backends.items() if counts[b.pool_key.without_build()] == 1}
+            if await self._evict_lru_locked(sole.__contains__) is None:
+                break
+        else:
+            return
+        self._capacity_rejects += 1
+        raise PoolAtCapacity(
+            f"pool at capacity ({self._max_backends}) and no idle "
+            f"backend to evict for {key.human_readable()}"
+        )
 
     def _release_resident_slot(self, slot: ResidentSlot) -> None:
         # Synchronous: a dict pop on the single event loop needs no lock, and
@@ -1214,7 +1219,8 @@ class BackendPool:
         daemon's whole run (``mcp_gateway.keep_alive_servers``): their idle
         backends are skipped too, so a server that holds an OAuth sign-in only in
         memory signs in once per run. The capacity LRU and the
-        credential drain still reclaim them.
+        credential drain still reclaim them. An idle older build
+        (:meth:`_superseded_locked`) goes on every sweep, whatever its age or server.
 
         Returns the number of backends evicted. The caller is NOT expected
         to shut down the returned backends (this method does that
@@ -1223,14 +1229,22 @@ class BackendPool:
         """
         cutoff = time.monotonic() - older_than_secs
         async with self._lock:
+            # An idle older build goes on every sweep, keep-alive or not: no new
+            # chat reaches it, and its process charge blocks the next spawn.
+            superseded = self._superseded_locked()
             stale = [
                 (digest, backend)
                 for digest, backend in self._backends.items()
                 if backend.refcount == 0
                 and digest not in self._reserved_digests
-                and backend.last_used_at < cutoff
                 and (include_pinned or not backend.pinned)
-                and backend.pool_key.server_name not in keep_alive_servers
+                and (
+                    digest in superseded
+                    or (
+                        backend.last_used_at < cutoff
+                        and backend.pool_key.server_name not in keep_alive_servers
+                    )
+                )
             ]
             for digest, _ in stale:
                 del self._backends[digest]
@@ -1248,12 +1262,93 @@ class BackendPool:
             await asyncio.shield(asyncio.gather(*reaps))
         return len(stale)
 
-    async def _evict_lru_locked(self) -> Optional["Backend"]:
-        """Pick and remove the least-recently-used idle backend. Caller
-        MUST hold ``self._lock``. Returns the evicted backend (NOT yet
-        shut down) or ``None`` if no entry is evictable.
+    def note_registration(
+        self, key: PoolKey, *, chose_build: bool, rehashed: bool, replaces: Optional[str]
+    ) -> None:
+        """Count an admitted pooled connection for ``key`` and update the record.
+
+        The connection handler calls this once per admitted pooled Register and
+        :meth:`end_registration` when that connection ends; the pool's own
+        respawns never call it. ``chose_build`` is a new chat's Register: its
+        build becomes the record. ``rehashed`` is a reconnect, whose stub hashed
+        its binary again: its build is recorded when there is no record, or when
+        the record still names ``replaces``, the build the stub registered
+        before. So a plain reconnect never overwrites a record, and a retry of an
+        older payload overwrites only one that names the build it moved from.
+        Neither is a resource holder replaying a stored Register, which is only
+        counted.
+
+        Records are dropped only for keys with no entry, no pending slot and no
+        live connection, which bounds the map by the live keys.
         """
-        victim = self._pick_lru_idle_locked()
+        base = key.without_build()
+        self._live_registrations[base] = self._live_registrations.get(base, 0) + 1
+        live = {b.pool_key.without_build() for b in self._backends.values()}
+        live.update(s.key for s in self._resident_pending.values())
+        live.update(self._live_registrations)
+        for stale in [k for k in self._current_builds if k not in live]:
+            del self._current_builds[stale]
+        # A binary or script its stub could not read (mid-install) names no
+        # build, so it never becomes the record and makes every real build look
+        # older.
+        if not is_readable_build(key.binary_version):
+            return
+        if chose_build or (rehashed and self._current_builds.get(base) in (None, replaces)):
+            self._current_builds[base] = key.binary_version
+
+    def end_registration(self, key: PoolKey) -> None:
+        """Forget one connection :meth:`note_registration` counted for ``key``."""
+        base = key.without_build()
+        left = self._live_registrations.get(base, 0) - 1
+        if left > 0:
+            self._live_registrations[base] = left
+        else:
+            self._live_registrations.pop(base, None)
+
+    def _superseded_locked(self) -> set[str]:
+        """Digests of older builds: entries whose build differs from the one
+        the record names for their server. Caller MUST hold ``self._lock``."""
+        current = self._current_builds
+        return {
+            d
+            for d, b in self._backends.items()
+            if current.get(b.pool_key.without_build(), b.pool_key.binary_version)
+            != b.pool_key.binary_version
+        }
+
+    async def release_if_superseded(self, backend: "Backend") -> bool:
+        """Evict ``backend`` now if it is an idle, unreserved, unpinned older build.
+
+        Called when a stub's last chat detaches, so an older build frees its
+        process charge before the next spawn's ``HostBudget.reserve``; the idle
+        sweep is the backstop for detaches that do not come through here.
+        """
+        digest = backend.pool_key.stable_hash()
+        async with self._lock:
+            if (
+                self._backends.get(digest) is not backend
+                or backend.refcount != 0
+                or digest in self._reserved_digests
+                or backend.pinned
+                or digest not in self._superseded_locked()
+            ):
+                return False
+            del self._backends[digest]
+            self._spawn_locks.pop(digest, None)
+            self._evictions_idle += 1
+            self.live_set_changed.set()
+        logger.info("releasing idle older build pool=%s", backend.pool_key.human_readable())
+        self.spawn_shutdown(backend)
+        return True
+
+    async def _evict_lru_locked(
+        self, eligible: Callable[[str], bool] = lambda _digest: True
+    ) -> Optional["Backend"]:
+        """Pick and remove the least-recently-used idle backend whose digest
+        ``eligible`` accepts. Caller MUST hold ``self._lock``. Returns the
+        evicted backend (NOT yet shut down) or ``None`` if no entry is evictable.
+        """
+        victim = self._pick_lru_idle_locked(eligible)
         if victim is None:
             return None
         digest, backend = victim
@@ -1274,14 +1369,17 @@ class BackendPool:
         self.spawn_shutdown(backend)
         return backend
 
-    def _pick_lru_idle_locked(self) -> Optional[tuple[str, "Backend"]]:
-        """Find the idle (refcount=0, unreserved) entry with the smallest
-        ``last_used_at``. Returns ``None`` if every entry is in use or
-        reserved. Caller MUST hold ``self._lock``.
+    def _pick_lru_idle_locked(
+        self, eligible: Callable[[str], bool] = lambda _digest: True
+    ) -> Optional[tuple[str, "Backend"]]:
+        """Find the idle (refcount=0, unreserved) entry whose digest
+        ``eligible`` accepts with the smallest ``last_used_at``. Returns
+        ``None`` if every such entry is in use or reserved. Caller MUST hold
+        ``self._lock``.
         """
         oldest: Optional[tuple[str, "Backend"]] = None
         for digest, backend in self._backends.items():
-            if backend.refcount != 0:
+            if backend.refcount != 0 or not eligible(digest):
                 continue
             if digest in self._reserved_digests:
                 continue
