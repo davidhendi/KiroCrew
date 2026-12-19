@@ -88,6 +88,14 @@ def _collect_session_docs(
         identities = listing_identities() if callable(listing_identities) else None
         if not isinstance(identities, dict):
             identities = None
+    # One reader for the scan: it lists the archive once, not once per session.
+    archived_reader = None
+    make_archived_reader = getattr(conversation_log, "archived_file_change_reader", None)
+    if callable(make_archived_reader):
+        try:
+            archived_reader = make_archived_reader()
+        except Exception:  # noqa: BLE001 — no archive reader keeps the live rows
+            logger.debug("session docs: no archive reader", exc_info=True)
     for sess in sessions:
         if not isinstance(sess, dict):
             continue  # malformed session entry — skip, never crash the scan
@@ -118,6 +126,12 @@ def _collect_session_docs(
                 msgs = file_change_reader(key)
         except Exception:  # noqa: BLE001 — skip an unreadable session, keep scanning
             continue
+        # A document whose only file-change row size rotation archived is still the chat's.
+        if archived_reader is not None:
+            try:
+                msgs = [*archived_reader(key), *msgs]
+            except Exception:  # noqa: BLE001 — an unreadable archive keeps the live rows
+                logger.debug("session docs: archive of %s unreadable", key, exc_info=True)
         for m in msgs:
             if not isinstance(m, dict):
                 continue  # malformed message — skip

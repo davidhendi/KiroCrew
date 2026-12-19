@@ -170,6 +170,7 @@ class TestHistoryPersistence:
             "model": "",
             "autocompact_pct": None,
             "tab_id": slot._tab_id,
+            "rows_before_window": 0,
         }
         assert "memory_store" not in meta
         assert slot.memory_mode == "incognito"

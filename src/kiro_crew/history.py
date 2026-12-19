@@ -551,6 +551,9 @@ class ConversationLog:
         self._read_projection = TranscriptReadProjection(self)
         self._metadata_projection = SessionMetadataProjection(self)
         self._rewrite_coordinator = HistoryRewriteCoordinator(self)
+        #: File stems of open tabs an append left over the size cap because no full
+        #: save has stamped them. The dashboard's flush saves such a tab once.
+        self.unstamped_tab_files: set[str] = set()
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811
@@ -838,6 +841,9 @@ class ConversationLog:
         self, key: str, *, identity: CacheIdentity | None = None
     ) -> list[dict]:
         return self._read_projection.read_file_change_messages(key, identity=identity)
+
+    def archived_file_change_reader(self) -> Callable[[str], list[dict]]:
+        return self._read_projection.archived_file_change_reader()
 
     def read_messages_chained(self, key: str) -> list[dict]:
         return self._read_projection.read_messages_chained(key)
@@ -1181,8 +1187,8 @@ class ConversationLog:
     def _rewrite_session_locked(self, key: str, messages: list[dict]) -> None:
         self._rewrite_coordinator._rewrite_session_locked(key, messages)
 
-    def _maybe_rotate(self, path: Path, key: str) -> None:
-        self._rewrite_coordinator._maybe_rotate(path, key)
+    def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
+        return self._rewrite_coordinator._maybe_rotate(path, key, drop_at_most=drop_at_most)
 
     # -- Transcript locks and delete-in-flight marks (``history_locks``).
     _file_lock = _history_locks._file_lock
@@ -1203,6 +1209,7 @@ class ConversationLog:
     publication_hold = _history_derivation.publication_hold
     _withhold_if_restricted = _history_derivation._withhold_if_restricted
     derive_messages = _history_derivation.derive_messages
+    derive_messages_full = _history_derivation.derive_messages_full
     derive_messages_chained = _history_derivation.derive_messages_chained
     derive_messages_chained_with_keys = _history_derivation.derive_messages_chained_with_keys
     derive_messages_chained_full_with_keys = (

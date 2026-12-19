@@ -286,6 +286,29 @@ def derive_messages(self: ConversationLog, key: str) -> list[dict]:
         return self.read_messages(key)
 
 
+def _governed_rows_with_rotated_head(log: ConversationLog, key: str) -> list[dict]:
+    """*key*'s archived and live rows, or none when it has no live transcript.
+
+    The live file's line governs the archived rows too, so without that file
+    nothing says whether they may be derived from. Called inside the hold that
+    validated the line.
+    """
+    return log._read_messages_with_rotated_head(key) if log.has_log(key) else []
+
+
+def derive_messages_full(self: ConversationLog, key: str) -> list[dict]:
+    """Guarded twin of :meth:`derive_messages` led by *key*'s own rotated archive head.
+
+    The rows size rotation moved out of *key*'s transcript come first, read in the
+    hold that validates the line, so a rotation cannot land between the two reads.
+    A *key* with no live transcript has no rows here, archived ones included.
+    Raises ``OSError`` when the archive cannot be listed: its rows are unknown.
+    """
+    with self.derivation_hold(transcript_lock_stems(key)):
+        self._withhold_if_restricted(key)
+        return _governed_rows_with_rotated_head(self, key)
+
+
 def derive_messages_chained(self: ConversationLog, key: str) -> list[dict]:
     """Guarded twin of :meth:`read_messages_chained` (see :meth:`derive_messages`)."""
     rows, _keys = self.derive_messages_chained_with_keys(key)
@@ -303,7 +326,9 @@ def derive_messages_chained_full_with_keys(
     read. Returning the settled keys lets a publication revalidate the same
     chain after work derived from these rows is ready to commit.
     """
-    return self._derive_settled_chain_rows(key, self._read_messages_with_rotated_head)
+    return self._derive_settled_chain_rows(
+        key, lambda member: _governed_rows_with_rotated_head(self, member)
+    )
 
 
 def _read_messages_with_rotated_head(self: ConversationLog, key: str) -> list[dict]:

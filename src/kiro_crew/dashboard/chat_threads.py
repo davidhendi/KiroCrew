@@ -351,20 +351,40 @@ async def _transcript(state: DashboardState, slot: _ChatSlot) -> list[dict[str, 
 
 
 async def _lookup_parent(
-    state: DashboardState, slot: _ChatSlot, mid: str
+    state: DashboardState, slot: _ChatSlot, mid: str, *, with_context: bool = True
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]] | None:
     """:func:`_find_parent` over :func:`_transcript`, then over the rows a size
     rotation moved into the archive placed before them: slot detail still pages
     those rows in, so a thread on one opens. The archive is read only on a miss,
-    since a Bot's archive grows for its whole life. ``None`` means the archive
-    could not be read, which the routes answer as unavailable, not as gone.
+    since a Bot's archive grows for its whole life. A parent near the start of
+    the live rows, with fewer rows before it than the context holds, takes them
+    from slot detail's corpus; when that cannot be read the context stays short.
+    A caller that shows only the parent passes ``with_context=False`` and reads no
+    archive for a live one.
+    ``None`` means the archive could not be read for a missing parent, which the
+    routes answer as unavailable, not as gone.
     """
     rows = await _transcript(state, slot)
     parent, context = _find_parent(rows, mid)
     log = state.conversation_log
-    if parent is not None or log is None:
+    if log is None or (
+        parent is not None and (not with_context or len(context) >= _CONTEXT_BEFORE_PARENT)
+    ):
         return parent, context
     key = slot_history_key(slot)
+    if parent is not None:
+        # The rows before a parent near the start of the live rows: slot detail's
+        # corpus holds them in order, each chain member's archive before its rows.
+        try:
+            found, fuller = await asyncio.to_thread(
+                lambda: _find_parent(_visible(log.read_messages_chained_full(key)), mid)
+            )
+        except Exception:
+            logger.warning("read_messages_chained_full failed for %s", key, exc_info=True)
+            return parent, context
+        if found is not None and len(fuller) > len(context):
+            return found, fuller
+        return parent, context
     try:
         rotated = await asyncio.to_thread(log.read_rotated_messages_chained, key)
     except Exception:
@@ -605,7 +625,7 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     assert slot is not None
-    found = await _lookup_parent(state, slot, mid)
+    found = await _lookup_parent(state, slot, mid, with_context=False)
     if found is None:
         return _unavailable()
     parent, _ = found
