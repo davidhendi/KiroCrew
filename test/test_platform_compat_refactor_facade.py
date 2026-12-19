@@ -290,6 +290,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_ports": tuple("""
         _normalized_tcp_endpoint _linux_tcp_peer_pid _macos_tcp_peer_pid _WindowsTcpOwnerRow
+        _linux_tcp_peer_pids _macos_tcp_peer_pids get_tcp_peer_pids
         _WINDOWS_TCP_TABLE_OWNER_PID_LISTENER _WINDOWS_TCP_TABLE_OWNER_PID_CONNECTIONS
         _WINDOWS_TCP_STATE_LISTEN _WINDOWS_TCP_STATE_ESTABLISHED _WINDOWS_TCP_TABLE_MAX_BYTES
         _WINDOWS_ERROR_INSUFFICIENT_BUFFER _windows_tcp_owner_rows get_tcp_peer_pid
@@ -339,7 +340,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         retry_pending_windows_process_trees terminate_windows_asyncio_tree
         windows_tree_cleanup_pending _create_windows_subprocess_owned
         _JOB_OBJECT_BASIC_PROCESS_ID_LIST _ERROR_MORE_DATA _JOB_MEMBER_READ_CAPACITY
-        _query_job_member_pids windows_tree_job_member_pids
+        _query_job_member_pids windows_tree_job_member_pids windows_tree_keeps_job
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree

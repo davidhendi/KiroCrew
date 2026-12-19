@@ -53,6 +53,7 @@ from kiro_crew.dashboard.handlers.ask_question import (
     pending_question_cards,
 )
 from kiro_crew.dashboard.interaction_coordinator import note_embed_poll
+from kiro_crew.dashboard.origin import is_internal_transport
 from kiro_crew.dashboard.session_approval_refusal import session_approval_refusal
 from kiro_crew.dashboard.slot_ownership import (
     _record_isolation_allow,
@@ -123,7 +124,7 @@ async def _read_caller_refusal(request: web.Request, operation: str) -> web.Resp
     (``_record_isolation_allow``, one row per app, route and slot per 5 min).
     """
     request_app = str(request.get("app") or "")
-    if request_app and request.get("internal_auth") is not True:
+    if request_app and not is_internal_transport(request):
         if await session_grant(request, request_app):
             _record_isolation_allow(request_app, operation, request.match_info.get("slot", ""))
             return None

@@ -41,6 +41,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.card_send import _CRON_TOOLS_ROUTE, _api_segments, _matches_shape
+from kiro_crew.dashboard.origin import is_internal_transport
 from kiro_crew.sel import sel
 from kiro_crew.slack.turn_requester import (
     SHARED_TURN_REFUSAL,
@@ -272,7 +273,7 @@ async def shared_turn_owner_data_middleware(
     session whose every sender is a ``member`` keeps :data:`_MEMBER_ROUTES`; its
     lesson save reaches the route with :data:`MEMBER_WRITER` set.
     """
-    if request.get("internal_auth") is True and is_owner_data_route(request.method, request.path):
+    if is_internal_transport(request) and is_owner_data_route(request.method, request.path):
         marked = await _marked_callers(request)
         if marked and any(_wake_running_for(request, key) for key in marked):
             # A job's wake turn runs there: no message opened it, so no member's

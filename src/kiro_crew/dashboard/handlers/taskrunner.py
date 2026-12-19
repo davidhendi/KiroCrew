@@ -23,6 +23,7 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import plan_error_text
+from kiro_crew.dashboard.origin import is_internal_transport
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
 from kiro_crew.dashboard.state import DashboardState
@@ -655,12 +656,12 @@ async def api_taskrunner_cancel(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "task_id must be a string", "code": "invalid_task_id"}, status=400
         )
-    exact = request.get("internal_auth") is True
+    exact = is_internal_transport(request)
     if exact and task_id and task_id not in state.task_runner._runs:
         return web.json_response(
             {"error": "Use the task's canonical ID.", "code": "task_scope_denied"}, status=404
         )
-    if not task_id and request.get("internal_auth") is True:
+    if not task_id and exact:
         _, refusal = await _taskrunner_request_origin(request)
         if refusal is not None:
             return refusal
@@ -1236,7 +1237,7 @@ async def api_taskrunner_plan_cancel(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     state: DashboardState = request.app["state"]
-    if request.get("internal_auth") is True:
+    if is_internal_transport(request):
         _, refusal = await _taskrunner_request_origin(request)
         if refusal is not None:
             return refusal

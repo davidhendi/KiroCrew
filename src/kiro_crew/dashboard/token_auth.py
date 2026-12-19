@@ -95,7 +95,10 @@ from kiro_crew.dashboard.token_auth_paths import (
     _log_query_token_refused,
     is_pane_relay_bypass,
 )
-from kiro_crew.dashboard.token_auth_sessionless import sessionless_internal_call_refused
+from kiro_crew.dashboard.token_auth_sessionless import (
+    publish_backend_app,
+    sessionless_internal_call_verdict,
+)
 from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export through this facade
     ANCESTORS_CLAIM,
     APP_IAT_CLAIM,
@@ -777,14 +780,27 @@ def token_auth_middleware(
                             return _deny(request, "Forbidden", "session_required")
                     # A call that names NO session reads as the person, which a
                     # sandboxed process is not: logged, or refused when enforced. The
-                    # note above covers a DECLARED key; this covers the absent one.
-                    if await sessionless_internal_call_refused(
+                    # note above covers a DECLARED key; this covers the absent one. An
+                    # app backend's call is the app's, held to that app's scope, and
+                    # a caller whose process cannot be identified is always refused.
+                    _refused, _backend_app = await sessionless_internal_call_verdict(
                         request, path, capability_granted=_ipc_granted
-                    ):
-                        _log_auth(request, "internal", "denied", "sessionless sandboxed caller")
+                    )
+                    if _refused:
+                        _log_auth(request, "internal", "denied", "sessionless caller not admitted")
                         return _deny(request, "Forbidden", "session_required")
+                    _internal = True
+                    if _backend_app and not _derived_app:
+                        _internal = publish_backend_app(request, _backend_app, path)
+                        await _prime_app_api_allowlist(_backend_app)
+                        _scope_deny = _enforce_app_scope(request, _backend_app, path)
+                        if _scope_deny is not None:
+                            return _scope_deny
                     await publish_actor(
-                        request, trust=tailnet_trust, serve_peer=None, internal=True
+                        request,
+                        trust=tailnet_trust,
+                        serve_peer=None if _internal else peer,
+                        internal=_internal,
                     )
                     return await handler(request)  # type: ignore[operator]
                 # Wrong secret → deny (don't fall through). An empty provided
@@ -1754,21 +1770,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
-        _MAX_LOG_LOOKUPS_IN_FLIGHT,
         _MAX_TRACKED,
         _NO_SESSION_KEYS,
         _SESSIONLESS_COUNTS,
-        _SESSIONLESS_UNCHECKED,
         LOG_WINDOW_SECS,
         SESSIONLESS_INTERNAL_CALL_MODES,
         _audit,
         _caller_on_host,
-        _log_lookups_in_flight,
+        _caller_placement,
         _names_no_session,
         _platform_has_sandbox,
         _row_due,
         _sessionless_log_last,
-        _sessionless_unchecked_last,
+        _still_running,
         sessionless_internal_call_mode,
     )
     from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401
@@ -1841,7 +1855,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.executors import subprocess_executor  # noqa: F401
     from kiro_crew.internal_caller_pool import (  # noqa: F401
-        MAX_INTERNAL_CALLER_WORKERS,
         internal_caller_executor,
         peer_identity_executor,
     )

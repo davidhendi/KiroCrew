@@ -237,6 +237,24 @@ async def test_a_verified_token_naming_a_marked_session_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_a_session_less_backend_call_whose_token_names_a_marked_session_is_refused(
+    audit: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import session_token_sig
+
+    monkeypatch.setattr(session_token_sig, "verify_session_token", lambda _token: SHARED_KEY)
+    mark_shared_session(SHARED_KEY)
+    # Token auth hands an app backend's call on without ``internal_auth``.
+    status, _ = await _call(
+        _app(internal=False),
+        "GET",
+        "/api/memory/recall",
+        **{"X-Internal-Secret": "s3cret", "X-Session-Token": "tok"},
+    )
+    assert status == 403
+
+
+@pytest.mark.asyncio
 async def test_memory_recall_open_is_refused_to_a_shared_users_session(audit: MagicMock) -> None:
     # ``open`` shows conversation turns, so its door is the recall route's own.
     mark_shared_session(SHARED_KEY)

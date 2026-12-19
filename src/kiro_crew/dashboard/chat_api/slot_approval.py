@@ -104,7 +104,9 @@ async def deny_session_approval_caller(request: web.Request, operation: str) -> 
     The grant verdict is this request's one read (:func:`session_grant`), shared
     with the per-slot checkpoint that already ran for a per-slot route.
     """
-    if request.get("internal_auth") is True:
+    from kiro_crew.dashboard.origin import is_internal_transport
+
+    if is_internal_transport(request):
         return await _internal_session_approval_refusal(request, operation)
     request_app = str(request.get("app") or "")
     if not request_app:

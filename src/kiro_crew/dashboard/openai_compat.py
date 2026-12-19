@@ -428,7 +428,9 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         )
     # The secret alone does not make a sandboxed process the person: it runs as an
     # agent, and naming no attested session it is refused, as on `POST /api/chat`.
-    # Before any slot is created, so a refusal leaves nothing behind.
+    # Before any slot is created, so a refusal leaves nothing behind. This check needs no
+    # help from token auth's session-less one: a process the gateway cannot read (the
+    # container front) is not placed on the host, so it is refused here too.
     sandboxed = await _sandboxed.is_sandboxed_internal_caller(request)
     if sandboxed and await _sandboxed.chat_send_refusal(request) is not None:
         return _session_required_response()

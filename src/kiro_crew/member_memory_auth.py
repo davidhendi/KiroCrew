@@ -326,6 +326,44 @@ _TCP_PEER_BY_TRANSPORT: weakref.WeakKeyDictionary[Any, tuple[int, str]] = (
 )
 
 
+def _loopback_tcp_endpoints(request: Any) -> tuple[tuple[str, int], tuple[str, int]] | None:
+    """The accepted connection's (server, client) endpoints when both are loopback."""
+    from kiro_crew.dashboard.origin import is_loopback
+
+    transport = getattr(request, "transport", None)
+    if transport is None:
+        return None
+    server = transport.get_extra_info("sockname")
+    client = transport.get_extra_info("peername")
+    if not (
+        isinstance(server, tuple)
+        and isinstance(client, tuple)
+        and len(server) >= 2
+        and len(client) >= 2
+        and is_loopback(server[0])
+        and is_loopback(client[0])
+    ):
+        return None
+    return server[:2], client[:2]
+
+
+def _request_peer_pids(request: Any) -> frozenset[int]:
+    """Every process on the caller's end of this connection, read afresh.
+
+    A TCP connection's owners can change between two requests, so the owner
+    :func:`_request_peer_pid` remembers is not used, and an owner that has exited since
+    the read is still named: the caller decides what that means. Empty when no owner can
+    be read. A unix socket has one kernel-recorded peer.
+    """
+    from kiro_crew.dashboard.token_auth import _unix_request_socket
+
+    if _unix_request_socket(request) is not None:
+        pid = _request_peer_pid(request)
+        return frozenset() if pid is None else frozenset({pid})
+    endpoints = _loopback_tcp_endpoints(request)
+    return frozenset() if endpoints is None else platform_compat.get_tcp_peer_pids(*endpoints)
+
+
 def _request_peer_pid(request: Any) -> int | None:
     from kiro_crew.dashboard.token_auth import _unix_request_socket
     from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
@@ -336,29 +374,18 @@ def _request_peer_pid(request: Any) -> int | None:
             return None
         pid = get_peer_pid(sock)
     else:
-        from kiro_crew.dashboard.origin import is_loopback
-
-        transport = getattr(request, "transport", None)
-        if transport is None:
+        endpoints = _loopback_tcp_endpoints(request)
+        if endpoints is None:
             return None
-        server = transport.get_extra_info("sockname")
-        client = transport.get_extra_info("peername")
-        if not (
-            isinstance(server, tuple)
-            and isinstance(client, tuple)
-            and len(server) >= 2
-            and len(client) >= 2
-            and is_loopback(server[0])
-            and is_loopback(client[0])
-        ):
-            return None
+        server, client = endpoints
+        transport = request.transport
         resolve_tcp = getattr(platform_compat, "get_tcp_peer_pid", None)
         if resolve_tcp is None:
             return None
         cached = _TCP_PEER_BY_TRANSPORT.get(transport)
         if cached is not None and platform_compat.get_process_start_id(cached[0]) == cached[1]:
             return cached[0]
-        pid = resolve_tcp(server[:2], client[:2])
+        pid = resolve_tcp(server, client)
         if isinstance(pid, int) and not isinstance(pid, bool):
             start_id = platform_compat.get_process_start_id(pid)
             if start_id:

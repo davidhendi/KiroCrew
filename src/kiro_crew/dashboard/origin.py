@@ -292,6 +292,17 @@ def is_https_request(request: web.Request) -> bool:
 _AF_UNIX = getattr(socket, "AF_UNIX", None)
 
 
+def is_internal_transport(request: web.Request) -> bool:
+    """Whether *request* came over the internal transport, not as a browser or an app token.
+
+    ``internal_auth`` alone misses a session-less call token auth handles as an app's: it
+    then carries the same marks as that app's token. A check that REFUSES or narrows an
+    internal caller reads this, so such a call keeps the refusal. The header is not proof
+    of the secret, so never use this to admit a request.
+    """
+    return request.get("internal_auth") is True or "X-Internal-Secret" in request.headers
+
+
 def request_is_unix_socket(request: web.Request) -> bool:
     """True iff *request* arrived on an ``AF_UNIX`` transport.
 

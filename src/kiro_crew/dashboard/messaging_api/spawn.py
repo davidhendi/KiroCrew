@@ -555,7 +555,9 @@ def _granted_approval_mode(
     """
     if asked != "auto":
         return asked
-    if request.get("internal_auth") is not True and (
+    from kiro_crew.dashboard.origin import is_internal_transport
+
+    if not is_internal_transport(request) and (
         request.get("app") == "" or _app_token_caller(request)
     ):
         return asked

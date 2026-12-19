@@ -629,7 +629,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _linux_loopback_listener_inodes,
         _linux_overflow_uid,
         _linux_tcp_peer_pid,
+        _linux_tcp_peer_pids,
         _macos_tcp_peer_pid,
+        _macos_tcp_peer_pids,
         _normalize_local_address,
         _normalized_tcp_endpoint,
         _proc_net_tcp_endpoint,
@@ -640,6 +642,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         find_listening_pids,
         find_port_listeners,
         get_tcp_peer_pid,
+        get_tcp_peer_pids,
         listening_pid_tool,
         listening_pid_tool_available,
         loopback_owner_pids,
@@ -976,6 +979,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         terminate_windows_process_tree_owned,
         windows_tree_cleanup_pending,
         windows_tree_job_member_pids,
+        windows_tree_keeps_job,
     )
     from kiro_crew.platform_lock_compat import (  # noqa: F401
         _LOCK_POLL_MAX_SECS,
