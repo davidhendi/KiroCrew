@@ -818,6 +818,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # page text before paging it, so a credential cannot be split across two
         # pages and slip past the shim's per-page redaction above.
         "browser_harness/ops.py",
+        # The html `read` op's helper, same shape: it runs the credential redactor's
+        # plan on the page's drawn text only to find each secret value and rewrite it
+        # in the markup, and returns that to `ops.py` above, which redacts it again.
+        "browser_harness/html_redaction.py",
         # Comparison-only: applies the redactors to compute a match identity and
         # discards the result. The two files being merged can hold the same
         # message with and without redaction, so a raw comparison would keep both

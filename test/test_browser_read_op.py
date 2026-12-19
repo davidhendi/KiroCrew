@@ -1,4 +1,4 @@
-"""The ``browser`` tool's ``read`` op: the page's content as text.
+"""The ``browser`` tool's ``read`` op: the page's content as text or HTML.
 
 The handler (``browser_harness.ops._read``) runs against the scripted page of
 ``test_browser_harness_ops``; the shim's rendering (``mcp_tools.browser``) is
@@ -10,6 +10,7 @@ itself reads off a DOM is pinned in
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,8 @@ from kiro_crew.context_assembly.markers import (
 )
 from kiro_crew.mcp_tools import browser as shim
 from kiro_crew.security import redaction_switch
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.security.redaction import CREDENTIAL_REDACTION_TAGS, REDACTION_UNAVAILABLE_TAG
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 
 @pytest.fixture
@@ -77,6 +79,7 @@ def test_read_asks_the_walker_in_its_isolated_world_with_only_the_ref(
     assert seen == ["e7"]
     (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
     assert expr == ops.WALKER_SOURCE + '.read("e7")'
+    assert "function readHtml(" not in expr, "the html half rides only on an html read"
     assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
 
 
@@ -124,12 +127,229 @@ def test_a_cross_origin_frame_ref_is_refused(fake: FakeBrowser) -> None:
     assert "read" not in fake.page_methods()
 
 
-@pytest.mark.parametrize("fmt", ["html", "markdown", "", 1, None])
+@pytest.mark.parametrize("fmt", ["markdown", "HTML", "", 1, None])
 def test_an_unknown_format_is_refused_bad_format(fake: FakeBrowser, fmt: Any) -> None:
     out = run(ops.run_op("read", {"format": fmt}, fake.ctx()))
     assert out["code"] == "bad_format"
-    assert out["ok"] is False and "only text is supported" in out["error"]
+    assert out["ok"] is False and "format must be one of: text, html" in out["error"]
     assert "read" not in fake.page_methods()
+
+
+def test_html_asks_the_walker_for_html_in_its_isolated_world(fake: FakeBrowser) -> None:
+    seen: list[Any] = []
+
+    def answer(ref: Any, fmt: Any) -> dict[str, Any]:
+        seen.append((ref, fmt))
+        return _page("<html><body>x</body></html>", text="x")
+
+    fake.page["read"] = answer
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["ok"] is True and out["format"] == "html"
+    assert out["content"] == "<html><body>x</body></html>"
+    assert seen == [("e7", "html")]
+    (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
+    assert expr == ops.WALKER_HTML_SOURCE + '.read("e7", "html")'
+    assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
+
+
+def test_html_says_it_is_the_light_dom_and_counts_the_frames_left_out(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<p>x</p>", text="x", skippedFrames=3, deepRoots=2)
+    out = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the light DOM of the top document only: shadow roots and frame "
+        "documents are not in it (3 frame(s) left out); format text reads open shadow roots and same-origin frames"
+    )
+    assert "Browser read (html) of https://docs.example/a" in shim._read_text(out)
+
+
+def test_html_under_a_ref_names_the_document_holding_it_not_the_top_one(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<a>x</a>", text="x", skippedFrames=0)
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the light DOM under ref of the document holding it, a same-origin "
+        "frame's when ref is in one: shadow roots and other frame documents are not in "
+        "it (0 frame(s) left out); format text reads open shadow roots and same-origin frames"
+    )
+
+
+def test_html_is_redacted_whole_and_paged_like_text(fake: FakeBrowser, redaction_on: None) -> None:
+    key = github_classic(seed=23)
+    full = '<p data-x="' + "a" * (ops.READ_CONTENT_CAP - 20) + '">' + key + " </p><p>tail</p>"
+    fake.page["read"] = lambda ref, fmt: _page(full, text=key + "\n\ntail")
+    first = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    rest = run(ops.run_op("read", {"format": "html", "offset": first["next_offset"]}, fake.ctx()))
+    joined = first["content"] + rest["content"]
+    assert key not in joined and key[4:20] not in joined
+    assert joined.endswith("</p><p>tail</p>") and first["total"] == len(joined)
+    assert first["digest"] == rest["digest"]
+
+
+def _html_content(fake: FakeBrowser, markup: str, **page: Any) -> str:
+    """The content of an html read of *markup*, the walker's other fields from *page*."""
+    fake.page["read"] = lambda ref, fmt: _page(markup, **page)
+    return str(run(ops.run_op("read", {"format": "html"}, fake.ctx()))["content"])
+
+
+TOKEN = synth(24, seed=7)
+HALF, REST = TOKEN[:12], TOKEN[12:]
+HEAD = "<div>Authorization: Bearer</div>"
+TAG = CREDENTIAL_REDACTION_TAGS[0]
+
+
+@pytest.mark.parametrize(
+    ("markup", "drawn", "masked"),
+    [
+        # A label the page hides between the header and the token: the walker
+        # empties it and keeps its element.
+        (
+            '<p>Authorization: Bearer <span class="tip"></span>' + TOKEN + "</p>",
+            "Authorization: Bearer " + TOKEN,
+            '<p>Authorization: Bearer <span class="tip"></span>' + TAG + "</p>",
+        ),
+        # White space and a hidden block between the halves, which `innerText` joins.
+        (
+            HEAD + "<div>" + HALF + ' <div class="tip"></div> ' + REST + "</div>",
+            "Authorization: Bearer\n" + TOKEN,
+            HEAD + "<div>" + TAG + ' <div class="tip"></div> </div>',
+        ),
+        # An element with no box keeps its tag between the halves.
+        (
+            HEAD + "<div>" + HALF + "<tok-tip><div></div></tok-tip>" + REST + "</div>",
+            "Authorization: Bearer\n" + TOKEN,
+            HEAD + "<div>" + TAG + "<tok-tip><div></div></tok-tip></div>",
+        ),
+        # Template content is never drawn, so it parts no value and stays.
+        (
+            "<p>Authorization: Bearer " + HALF + "<template>copy </template>" + REST + "</p>",
+            "Authorization: Bearer " + TOKEN,
+            "<p>Authorization: Bearer " + TAG + "<template>copy </template></p>",
+        ),
+        # `text-transform` upper-cases the drawn text; the markup keeps the page's case.
+        (
+            '<p>Authorization: Bearer <span class="caps">' + TOKEN.lower() + "</span></p>",
+            "Authorization: Bearer " + TOKEN.upper(),
+            '<p>Authorization: Bearer <span class="caps">' + TAG + "</span></p>",
+        ),
+        # A character reference inside the value is taken whole.
+        (
+            '<p>api_key: "' + HALF + "&amp;<b>" + REST + '</b>"</p>',
+            'api_key: "' + HALF + "&" + REST + '"',
+            '<p>api_key: "' + TAG + '<b></b>"</p>',
+        ),
+        # A capital sigma is one letter whatever follows it, as `lower` would not read it.
+        (
+            "<p><span>password</span>=<span>hun</span><span>ter\u03a3</span></p><p>Next line</p>",
+            "password=hunter\u03a3\nNext line",
+            "<p><span>password</span>=<span>" + TAG + "</span><span></span></p><p>Next line</p>",
+        ),
+        # Lower-casing keeps every offset: a dotted capital I grows under `lower`.
+        (
+            "<p>\u0130\u0130\u0130\u0130 Authorization: Bearer " + HALF + "<b>" + REST + "</b></p>",
+            "\u0130\u0130\u0130\u0130 Authorization: Bearer " + TOKEN,
+            "<p>\u0130\u0130\u0130\u0130 Authorization: Bearer " + TAG + "<b></b></p>",
+        ),
+        # Every occurrence of the value goes, the one the redactor reads whole too.
+        (
+            f"<p>Authorization: Bearer {TOKEN}</p><p>copy: {HALF}<b>{REST}</b></p>",
+            "Authorization: Bearer " + TOKEN + "\n\ncopy: " + TOKEN,
+            "<p>Authorization: Bearer " + TAG + "</p><p>copy: " + TAG + "<b></b></p>",
+        ),
+    ],
+)
+def test_html_masks_each_value_the_redactor_plans_on_the_drawn_text_wherever_markup_parts_it(
+    fake: FakeBrowser, redaction_on: None, markup: str, drawn: str, masked: str
+) -> None:
+    assert _html_content(fake, markup, text=drawn) == masked
+
+
+def test_html_with_no_secret_in_its_drawn_text_comes_back_unchanged(
+    fake: FakeBrowser, redaction_on: None
+) -> None:
+    markup = '<p class="lead">hello <b>world</b> &amp; more</p>'
+    assert _html_content(fake, markup, text="hello world & more") == markup
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        # The walker sent no drawn text, or no string.
+        {},
+        {"text": ["Authorization: Bearer " + TOKEN]},
+        # A value the page draws that the markup's text does not hold.
+        {"text": "Authorization: Bearer " + TOKEN},
+        # A value the page draws twice that the markup's text holds once.
+        {"text": "Authorization: Bearer " + HALF + "\n\nAuthorization: Bearer " + HALF},
+    ],
+)
+def test_html_is_withheld_whole_when_a_drawn_value_cannot_be_found_in_it(
+    fake: FakeBrowser, redaction_on: None, page: dict[str, Any]
+) -> None:
+    content = _html_content(fake, "<p>Authorization: Bearer " + HALF + "</p>", **page)
+    assert content == REDACTION_UNAVAILABLE_TAG
+
+
+def test_html_is_withheld_whole_when_the_walker_cut_it_before_a_drawn_value(
+    fake: FakeBrowser, redaction_on: None
+) -> None:
+    # The page draws the token after the point where the walker cut the html.
+    markup = "<p>top of the page </p><p>more "
+    content = _html_content(
+        fake, markup, text="top of the page\n\nAuthorization: Bearer " + TOKEN, truncated=True
+    )
+    assert content == REDACTION_UNAVAILABLE_TAG
+
+
+# Two values in three places, 72 characters: 71 is under the characters, over the places.
+@pytest.mark.parametrize(
+    ("cap", "most"), [("MAX_MASKED_VALUES", 1), ("MAX_MASKED_CHARS", 3 * 24 - 1)]
+)
+def test_html_is_withheld_whole_when_it_draws_more_secrets_than_one_read_masks(
+    fake: FakeBrowser, redaction_on: None, monkeypatch: pytest.MonkeyPatch, cap: str, most: int
+) -> None:
+    from kiro_crew.browser_harness import html_redaction
+
+    # Each distinct value costs a scan of the markup and each masked character up to
+    # one edit, so both are capped: two values here, the first in two places.
+    monkeypatch.setattr(html_redaction, cap, most, raising=False)
+    tokens = [TOKEN, synth(24, seed=8), TOKEN]
+    drawn = "\n\n".join("Authorization: Bearer " + t for t in tokens)
+    markup = "".join("<p>Authorization: Bearer " + t + "</p>" for t in tokens)
+    assert _html_content(fake, markup, text=drawn) == REDACTION_UNAVAILABLE_TAG
+
+
+def test_html_is_withheld_whole_when_the_redactor_will_not_read_its_drawn_text(
+    fake: FakeBrowser, redaction_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.browser_harness import html_redaction
+
+    def unread(text: str) -> tuple[list[tuple[int, int, str]], list[str], dict]:
+        return ([(0, len(text), REDACTION_UNAVAILABLE_TAG)] if "UNREAD" in text else []), [], {}
+
+    monkeypatch.setattr(html_redaction, "_credential_redaction_plan", unread)
+    content = _html_content(fake, "<p>UN<b>READ</b> one</p><p>two</p>", text="UNREAD one\n\ntwo")
+    assert content == REDACTION_UNAVAILABLE_TAG
+
+
+def test_html_masks_split_credentials_off_the_event_loop(
+    fake: FakeBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.browser_harness import html_redaction
+
+    real = html_redaction.mask_split_credentials
+    calls: list[tuple[int, object]] = []
+
+    def spy(content: str, text: object = "") -> str:
+        calls.append((threading.get_ident(), text))
+        return real(content, text)
+
+    monkeypatch.setattr(html_redaction, "mask_split_credentials", spy)
+    assert _html_content(fake, "<p>x</p>", text="x") == "<p>x</p>"
+    assert calls and calls[0][0] != threading.get_ident()
+    assert calls[0][1] == "x", "the walker's drawn text reaches the search"
 
 
 @pytest.mark.parametrize("offset", [-1, 1.5, "10", True])
@@ -236,8 +456,12 @@ def test_the_shim_keeps_a_full_page_and_its_header_under_the_result_cap() -> Non
     head = out.split("\n" + content[:10], 1)[0]
     assert content in out, "the whole page survives the cap"
     assert out.endswith(UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE)
-    assert f"call read again with offset {ops.READ_CONTENT_CAP}" in head
+    keep = f"call read again with the same format and ref, and offset {ops.READ_CONTENT_CAP}"
+    assert keep in head
     assert "characters 0-18000 of 54000" in head
+    # An html page goes on as an html read: the hint keeps the format and the ref.
+    html = shim._result_text("read", {**result, "format": "html"})
+    assert html.startswith("Browser read (html) of ") and keep in html.split("\n" + content[:10])[0]
 
 
 def test_the_shim_redacts_credentials_in_read_content(redaction_on: None) -> None:
