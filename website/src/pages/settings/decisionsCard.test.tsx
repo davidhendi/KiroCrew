@@ -798,7 +798,9 @@ describe('Decisions preview card', () => {
     // The card's own frame speaks for the Jev endpoint: its heading says "while this is
     // on" and its intro says nothing is sent while it is off. Both are beside the point
     // on this lane, so the panel states which lane answers and where the evidence goes.
-    expect(panelText).toContain('switch above does not govern it')
+    expect(screen.getByTestId('decisions-judge-lane-note').textContent).toContain(
+      'A loop with its own wake or quiet conditions sends what it reads to your current model provider, where the small model judges it, until it stops or drops them.',
+    )
   })
 
   it('opens the judge point when a link asks for its provider or model', async () => {
@@ -922,9 +924,7 @@ describe('Decisions preview card', () => {
     await waitFor(() => {
       expect(screen.getByText('Which judge answers')).toBeInTheDocument()
     })
-    expect(screen.getByRole('tabpanel').textContent ?? '').not.toContain(
-      'switch above does not govern it',
-    )
+    expect(screen.queryByTestId('decisions-judge-lane-note')).toBeNull()
   })
 
   it('fades the egress note only when the gateway cannot run this at all', async () => {

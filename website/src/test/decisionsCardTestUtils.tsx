@@ -112,6 +112,8 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
   // The browser point's two scopes: both on by default once consent stands.
   browser: true,
   browser_images: true,
+  browser_sends: { outlines: true, screenshots: true },
+  lapsed_scopes: [],
   points: pointsOf(
     enabled,
     overrides.compaction === true,

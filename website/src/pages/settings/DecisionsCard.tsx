@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -12,10 +12,13 @@ import { SettingsLink } from '../../components/SettingsLink'
 import { Suspense, lazy } from 'react'
 import { SettingsCard, SettingsToggle, SettingsInput } from '../../components/settings'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
-import { SUB_AGENT_TASKS_SETTING_ID } from '../../components/commandPalette/settingsSearchCore'
+import { SUB_AGENT_TASKS_SETTING_ID, WATCHING_LOOP_SETTING_ID } from '../../components/commandPalette/settingsSearchCore'
 import {
+  DECISIONS_BROWSER_STEP_POINT,
   DECISIONS_BUCKET_PATH,
+  DECISIONS_COMPACTION_POINT,
   DECISIONS_LANE_LLM,
+  DECISIONS_MEMORY_POINT,
   DECISIONS_MODEL_POINT,
   DECISIONS_MODEL_ROUTE_PATH,
   DECISIONS_NUDGE_WAKE_MODEL_PATH,
@@ -24,10 +27,12 @@ import {
   POINT_ACTIVE,
   POINT_NEEDS_SCOPE,
   POINT_TOO_SLOW,
+  browserEgressLine,
   readDecisions,
   readModelRoute,
   readModelRouteDerive,
   readNudgeWake,
+  type BrowserEgressLine,
   type DecisionPointRow,
 } from './decisionsPreview'
 import { fmtPercent } from '../../i18n/format'
@@ -37,6 +42,7 @@ import {
   allModelsRefused,
   configuredModelRefused,
   isRefusedHostedDefault,
+  refreshDecisionsReads,
   sentToEntryLabel,
   stillSendingSentence,
 } from './decisionsProviderQuery'
@@ -163,6 +169,7 @@ const DecisionsProviderPicker = lazy(async () => ({
 const GLOBAL_PANEL_ID = 'decisions-global-panel'
 const POINT_PANEL_ID = 'decisions-point-panel'
 const EGRESS_NOTE_ID = 'decisions-egress-note'
+const MOVED_NOTE_ID = 'decisions-endpoint-moved-note'
 const BACKEND_NOTE_ID = 'decisions-backend-note'
 const BUCKET_INPUT_ID = 'decisions-bucket-slider'
 /**
@@ -180,8 +187,8 @@ const DISCLOSED_SETTING_IDS = new Set([
 /**
  * Controls drawn only in one point's panel, each to the point whose panel draws it,
  * keyed as links name them: the judge point's two selects by config key (Settings
- * search) and by search id (All settings), and the model-routing point's sub-agent
- * task switch by search id. A link to any of them opens that point's panel.
+ * search) and by search id (All settings), and the consent switches the settings
+ * registry lists by search id. A link to any of them opens that point's panel.
  */
 const SETTING_TARGET_POINT: ReadonlyMap<string, string> = new Map([
   [`key:${DECISIONS_NUDGE_WAKE_PROVIDER_PATH}`, DECISIONS_NUDGE_WAKE_POINT],
@@ -189,6 +196,16 @@ const SETTING_TARGET_POINT: ReadonlyMap<string, string> = new Map([
   ['developer.which-judge-answers', DECISIONS_NUDGE_WAKE_POINT],
   ['developer.model-for-the-small-model-judge', DECISIONS_NUDGE_WAKE_POINT],
   [SUB_AGENT_TASKS_SETTING_ID, DECISIONS_MODEL_POINT],
+  [
+    'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction',
+    DECISIONS_COMPACTION_POINT,
+  ],
+  [
+    'developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help',
+    DECISIONS_MEMORY_POINT,
+  ],
+  ['developer.also-send-screenshots-of-the-agent-s-browser-tab', DECISIONS_BROWSER_STEP_POINT],
+  [WATCHING_LOOP_SETTING_ID, DECISIONS_NUDGE_WAKE_POINT],
 ])
 
 /** The one notice any failed write on this card renders into. */
@@ -299,24 +316,19 @@ export function DecisionsCard() {
     mutationFn: (value: boolean) => api.saveDecisionsConsent(value, view.configuredEndpoint),
     // RETURNED, not just started: react-query holds a mutation pending only while
     // `onSettled` has an unresolved promise outstanding, and without the return the
-    // switch re-enabled while `checked` still read the pre-flip value. The provider
-    // read is refetched too: its `still_sending` holds only while consent stands.
-    onSettled: () =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: ['decisionsConsent'] }),
-        qc.invalidateQueries({ queryKey: DECISIONS_PROVIDER_QUERY_KEY }),
-      ]),
+    // switch re-enabled while `checked` still read the pre-flip value.
+    onSettled: () => refreshDecisionsReads(qc),
   })
   // A point's own egress scope, with `enabled` OMITTED: see the file comment.
   const scopeMut = useMutation({
     mutationFn: ({ scope, value }: { scope: string; value: boolean }) =>
       api.saveDecisionsScope(scope, value),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['decisionsConsent'] }),
+    onSettled: () => refreshDecisionsReads(qc),
   })
   const configMut = useMutation({
     mutationFn: ({ path, value }: { path: string; value: unknown }) =>
       api.patchConfig(path, value),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
+    onSettled: () => refreshDecisionsReads(qc),
   })
   // The prior-conversation ceiling, on the keystone beside the switch. `enabled` is
   // omitted for the reason a scope omits it: raising a ceiling is not a review of an
@@ -324,7 +336,7 @@ export function DecisionsCard() {
   // the write unless consent already stands for the address config names.
   const budgetMut = useMutation({
     mutationFn: (chars: number) => api.saveDecisionsHistoryBudget(chars),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['decisionsConsent'] }),
+    onSettled: () => refreshDecisionsReads(qc),
   })
   // One write per gesture, and none at all when the drag ended where it started.
   const commitBucket = () => {
@@ -358,7 +370,7 @@ export function DecisionsCard() {
   // the vault being unreachable is not a reason to keep conversation leaving the
   // machine. Every dependent control still rides `frozen`.
   const switchFrozen = loading || consentReadFailed || !view.supported
-  const describedBy = [backendMissing ? BACKEND_NOTE_ID : '', EGRESS_NOTE_ID]
+  const describedBy = [backendMissing ? BACKEND_NOTE_ID : '', view.endpointMoved ? MOVED_NOTE_ID : '', EGRESS_NOTE_ID]
     .filter(Boolean)
     .join(' ')
 
@@ -400,26 +412,84 @@ export function DecisionsCard() {
   const smallModelJudgeWord = i18nT(
     'pages.developer.featurePreviewsTab.decisions_status_judged_by_small_model',
   )
+  // The watching loop's switch names who gets the text and who then decides, and the judge
+  // setting changes both: with the small model chosen, nothing goes to the decision model,
+  // and the switch is about loops with no conditions of their own.
+  const smallModelChosen = nudgeWake.provider === DECISIONS_LANE_LLM
   // A label per SCOPE, so a point that needs a new one draws its switch with no
   // per-point branch here.
   const SCOPE_LABEL: Record<string, string> = {
     tool_args: i18nT('pages.developer.featurePreviewsTab.decisions_tool_args'),
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
-    nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
+    nudge_evidence: smallModelChosen
+      ? i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_small')
+      : i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
-  const SCOPE_DESC: Record<string, string> = {
+  // A switch that sends free text says what is sent, what can still go and what happens to
+  // a key, each in its own block. What more it sends has blocks of its own: the browser's
+  // Fast mode, and what a watching loop reads and what goes from the loop itself.
+  const inBlocks = (sent: string, limits: string, ...more: string[]) => (
+    <>
+      <span className="block">{sent}</span>
+      {more.map(text => <span key={text} className="block mt-1.5">{text}</span>)}
+      <span className="block mt-1.5">{limits}</span>
+      <span className="block mt-1.5">{i18nT('pages.developer.featurePreviewsTab.decisions_text_keys')}</span>
+    </>
+  )
+  const textLimits = i18nT('pages.developer.featurePreviewsTab.decisions_text_limits')
+  const SCOPE_DESC: Record<string, ReactNode> = {
     tool_args: i18nT('pages.developer.featurePreviewsTab.decisions_tool_args_desc'),
-    compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction_desc'),
-    memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text_desc'),
-    nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_desc'),
+    compaction: inBlocks(i18nT('pages.developer.featurePreviewsTab.decisions_compaction_desc'), textLimits),
+    memory_text: inBlocks(i18nT('pages.developer.featurePreviewsTab.decisions_memory_text_desc'), textLimits),
+    nudge_evidence: inBlocks(
+      smallModelChosen
+        ? i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_desc_small')
+        : i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_desc'),
+      textLimits,
+      // With the small model the switch decides only for loops with no conditions of their
+      // own; the others send the same either way, and an "off" must not hide that.
+      // The stored yes names no recipient, and the judge can change later with no new
+      // question (config.json is read live, an update can lock a model off), so each text names the other one too.
+      ...(smallModelChosen
+        ? [
+            i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_own_small'),
+            i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_later_small'),
+          ]
+        : [i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_later')]),
+      i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_read'),
+      i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_loop'),
+    ),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
-    browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc'),
+    browser: inBlocks(
+      i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc'),
+      i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc_limits'),
+      i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc_fast'),
+    ),
   }
   const SCOPE_HINT: Record<string, string> = {
+    memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text_hint'),
+    browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_hint'),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
+  }
+  const BROWSER_LINE: Record<BrowserEgressLine, string> = {
+    start_both: i18nT('pages.developer.featurePreviewsTab.decisions_egress_start_both'),
+    start_outlines: i18nT('pages.developer.featurePreviewsTab.decisions_egress_start_outlines'),
+    start_none: i18nT('pages.developer.featurePreviewsTab.decisions_egress_start_none'),
+    agree_both: i18nT('pages.developer.featurePreviewsTab.decisions_egress_agree_both'),
+    agree_outlines: i18nT('pages.developer.featurePreviewsTab.decisions_egress_agree_outlines'),
+    agree_none: i18nT('pages.developer.featurePreviewsTab.decisions_egress_agree_none'),
+    off: i18nT('pages.developer.featurePreviewsTab.decisions_egress_browser_off'),
+    on_both: i18nT('pages.developer.featurePreviewsTab.decisions_egress_on_both'),
+    on_outlines: i18nT('pages.developer.featurePreviewsTab.decisions_egress_on_outlines'),
+    on_no_images: i18nT('pages.developer.featurePreviewsTab.decisions_egress_on_no_images'),
+    unsampled: i18nT('pages.developer.featurePreviewsTab.decisions_egress_unsampled'),
+  }
+  const SCOPE_LAPSED: Record<string, string> = {
+    memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_scope_lapsed_memory_text'),
+    nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_scope_lapsed_nudge_evidence'),
   }
   const TIER_LABEL: Record<string, string> = {
     simple: i18nT('pages.developer.featurePreviewsTab.decisions_tier_simple'),
@@ -525,6 +595,18 @@ export function DecisionsCard() {
   // administrator's policy refuses the model the config names. Only the first is told
   // to switch off and on again; under a refusal that advice cannot work.
   const consentInert = view.endpointMoved || view.withdrawn
+  // Said wherever the egress sentence itself is said: some model answers.
+  const egressSaid = view.supported && !refusedNotSending && (!noModel || recordedConsentLive)
+  const egressLine = egressSaid ? browserEgressLine(view) : null
+  const browserLine = egressLine === null ? null : BROWSER_LINE[egressLine]
+  // Nothing is sent in either state, so the line stands before the note and says when the
+  // note becomes true.
+  const lineFirst = view.endpointMoved || egressLine === 'unsampled'
+  const browserLineDrawn = browserLine !== null && (
+    <span className={lineFirst ? 'block' : 'block mt-1.5'} data-testid="decisions-browser-line">
+      {browserLine}
+    </span>
+  )
   // The label of the edition entry the config names, for the "Sent to" line; `null`
   // for every other address.
   const sentToEntry = sentToEntryLabel(providerQ.data, view.configuredEndpoint)
@@ -580,6 +662,16 @@ export function DecisionsCard() {
           {stillSending}
         </p>
       )}
+      {/* The redirected-config state: consent stands for one address, config.json now
+          names another, so nothing is sent. A WARNING, not a paragraph: it is the one
+          state where the switch reads "on" and the truth is "off". Drawn right under the
+          switch, because the step it names is that switch's. */}
+      {view.endpointMoved && (
+        <p id={MOVED_NOTE_ID} role="alert" data-testid="decisions-endpoint-moved" className="text-[12px] text-warn m-0 flex items-start gap-1.5">
+          <AlertTriangle size={13} className="flex-none mt-0.5" aria-hidden="true" />
+          <span>{i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved')}</span>
+        </p>
+      )}
       {/* The egress fact carries body weight, not muted fine print: it is what a
           reader is actually consenting to, and it stays outside the disclosure so a
           closed one cannot hide it. It fades only on a gateway that cannot run this
@@ -594,6 +686,15 @@ export function DecisionsCard() {
                 : 'text-[12px] text-text'
         }
       >
+        {/* After the address moved, or at a share of 0%, nothing is sent, so the sentence
+            below is not true yet: this line comes first, then, after a move, the condition
+            the sentence stands on. */}
+        {lineFirst && browserLineDrawn}
+        {view.endpointMoved && egressSaid && (
+          <span className="block mt-1.5" data-testid="decisions-after-agreeing">
+            {i18nT('pages.developer.featurePreviewsTab.decisions_egress_after_agreeing')}
+          </span>
+        )}
         {/* Any address the gateway classifies as this machine -- a local preset or a
             hand-written loopback address -- makes the "over the internet" sentence
             false. The local wording names only the first hop ("the server at the
@@ -606,6 +707,10 @@ export function DecisionsCard() {
           : providerQ.data?.loopback === true
             ? i18nT('pages.developer.featurePreviewsTab.decisions_egress_local')
             : i18nT('pages.developer.featurePreviewsTab.decisions_egress')}
+        {/* Its own line: the two browser switches are drawn only while Decisions is on, so
+            this is where a reader learns, before the click, that turning it on also starts
+            them. */}
+        {!lineFirst && browserLineDrawn}
       </p>
       {/* The sampling share, stated in BOTH switch states and OUTSIDE the disclosure.
         * The decisions module spec under docs/system-specs/modules pins it there: the
@@ -666,15 +771,6 @@ export function DecisionsCard() {
             consentOn={view.enabled && !consentInert}
           />
         </Suspense>
-      )}
-      {/* The redirected-config state: consent stands for one address, config.json now
-          names another, so nothing is sent. A WARNING, not a paragraph: it is the one
-          state where the switch reads "on" and the truth is "off". */}
-      {view.endpointMoved && (
-        <p role="alert" className="text-[12px] text-warn m-0 flex items-start gap-1.5">
-          <AlertTriangle size={13} className="flex-none mt-0.5" aria-hidden="true" />
-          <span>{i18nT('pages.developer.featurePreviewsTab.decisions_endpoint_moved')}</span>
-        </p>
       )}
       {/* A failed READ discards nothing: every control below is drawn from server
           state and there is no draft to lose, so the hand-off is on.
@@ -964,17 +1060,24 @@ export function DecisionsCard() {
                       shownRow.needsScope ? SCOPE_DESC[shownRow.needsScope] : undefined
                     }
                     scopeHint={shownRow.needsScope ? SCOPE_HINT[shownRow.needsScope] : undefined}
+                    scopeLapsed={
+                      shownRow.needsScope && view.lapsedScopes.includes(shownRow.needsScope)
+                        ? SCOPE_LAPSED[shownRow.needsScope]
+                        : undefined
+                    }
                     scopeGranted={
                       shownRow.needsScope ? SCOPE_GRANTED[shownRow.needsScope] === true : false
                     }
                     // Consent has to stand FOR THE ADDRESS IN FORCE before a wider
                     // category can be offered; the gateway refuses the write otherwise.
                     scopeOffered={view.enabled && !consentInert}
+                    consentBlocked={consentInert}
                     scopeDisabled={frozen || consentMut.isPending || scopeMut.isPending}
                     onScopeChange={v =>
                       scopeMut.mutate({ scope: shownRow.needsScope as string, value: v })
                     }
                     browserImages={view.browserImages}
+                    browserImagesNoEffect={egressLine === 'on_no_images'}
                     onBrowserImagesChange={v =>
                       scopeMut.mutate({ scope: 'browser_images', value: v })
                     }

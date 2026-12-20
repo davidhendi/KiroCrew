@@ -96,6 +96,19 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
   },
   {
+    // The label the switch has with any judge but the small model. `settingId` is what
+    // finds the row when the small model is chosen and its label names that one.
+    id: 'developer.also-send-what-a-watching-loop-has-found',
+    labelKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence',
+    // Its own sentence, true for every judge: the row's description follows the judge.
+    descriptionKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence_search',
+    tab: 'developer',
+    params: { sub: 'feature-previews' },
+    type: 'toggle',
+    occurrence: 1,
+    settingId: 'developer.also-send-what-a-watching-loop-has-found',
+  },
+  {
     // Override of the one primitive the extractor DOES see in SecurityPanel:
     // without `section=apps` the deep link lands on the security rail with the
     // toggle's section unmounted, so the highlight silently no-ops.

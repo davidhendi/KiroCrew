@@ -92,6 +92,10 @@ export const DECISIONS_SETTING_ID = 'developer.decisions'
 export const SUB_AGENT_TASKS_SETTING_ID =
   'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls'
 
+/** The watching loop's consent switch. Its label follows the chosen judge, so the row
+ *  carries this id (`data-setting-id`) for a link to find in either state. */
+export const WATCHING_LOOP_SETTING_ID = 'developer.also-send-what-a-watching-loop-has-found'
+
 /**
  * Every registry id the Decisions card owns, the main toggle included.
  *
@@ -116,6 +120,7 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
   SUB_AGENT_TASKS_SETTING_ID,
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction',
   'developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help',
+  WATCHING_LOOP_SETTING_ID,
   // The judge provider and model selects in `DecisionsPointPanel.tsx`, the card's
   // detail half. The point panel only mounts when the card is rendered, so the
   // ceiling that withdraws the card also withdraws these -- a search hit here would

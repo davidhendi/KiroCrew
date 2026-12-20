@@ -74,6 +74,7 @@ _CODE_INVALID_BODY = "decisions_consent_invalid_body"
 _CODE_CORRUPT = "decisions_consent_corrupt"
 _CODE_ENDPOINT_CHANGED = "decisions_consent_endpoint_changed"
 _CODE_NO_MODEL = "decisions_consent_no_model"
+_CODE_DISCLOSURE_CHANGED = "decisions_consent_disclosure_changed"
 _CODE_FEEDBACK_INVALID_BODY = "decisions_feedback_invalid_body"
 #: The append did not land -- a full day-file, a read-only home, a directory
 #: someone chmod-ed. 503 rather than 500: the request was valid and the caller may
@@ -93,6 +94,17 @@ def _sel():
     import kiro_crew.dashboard.handlers as _pkg  # noqa: F811 -- circular import
 
     return _pkg.sel()
+
+
+def _tell_dashboards(request: web.Request) -> None:
+    """Have every open dashboard read the Decisions answers again.
+
+    The keystone is no part of ``config.json``, so no config frame announces a change to
+    it, and another window would go on saying what the switch did before.
+    """
+    push = getattr(request.app.get("state"), "push_refresh", None)
+    if push is not None:
+        push("decisions")
 
 
 async def _audit(
@@ -454,6 +466,15 @@ def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> 
         # FALSE when absent under a ``sagemaker://`` consent, and the card draws that.
         "browser": consent.consented_browser(state),
         "browser_images": consent.consented_browser_images(state),
+        # What the browser's steps send this address once consent stands for it, so the
+        # note beside the main switch can say what turning it on starts.
+        "browser_sends": consent.browser_sends(
+            state, configured, takes_images=_gate.provider_supports(frozenset({"image"}))
+        ),
+        # The scopes whose earlier grant lapsed because their description left out texts
+        # that were already sent, until the owner answers each. Read-only: the card says why the switch is
+        # off, and nothing reads a grant from it.
+        "lapsed_scopes": list(consent.lapsed_scopes(state)),
         # The points this build ships, with the effective status of each. Here
         # rather than on a route of its own because the card reads this payload
         # already and a point's status is a function of the same keystone: a second
@@ -627,6 +648,13 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     the contents of their memory store leaving the machine, and any order of those
     answers has to be recordable.
 
+    A yes to ``memory_text`` or ``nudge_evidence`` is taken only in the field named after
+    its stored key (``consent.GRANT_FIELDS``), which moves when the switch's description
+    starts to name more. A page opened before that still shows the earlier description and
+    sends the scope's own name: ``false`` there revokes, and ``true`` is a ``409``
+    (``decisions_consent_disclosure_changed``) that writes nothing of the body, so no yes
+    is recorded for a text its owner did not see. Both names in one body are a ``400``.
+
     ``history_budget_chars`` records the prior-conversation CEILING the owner
     reviewed, and it is here for the same reason ``endpoint`` is: the value in force
     lives in agent-writable ``config.json``, so a budget recorded only there could be
@@ -649,7 +677,8 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     SageMaker host the ceiling's ``endpoints`` list refuses
     (``decisions_capability_denied``); ``409`` when the echoed
     endpoint is not the one config names now, and for a scope-only write against a
-    keystone ENABLED for a different address than config names. A scope-only write
+    keystone ENABLED for a different address than config names, and for a yes under a
+    re-keyed scope's own name. A scope-only write
     against a REVOKED keystone is not a ``409``: it answers ``200`` and records no
     scope, because a scope is only meaningful while the seam is on and there is no
     address to disagree about; ``500`` for a corrupt keystone, which is left
@@ -697,6 +726,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         "browser",
         "browser_images",
         "history_budget_chars",
+        *consent.GRANT_FIELDS.values(),
     )
     scope_named = isinstance(body, dict) and any(f in body for f in _STANDALONE_FIELDS)
     enabled = body.get("enabled", consent.KEEP_ENABLED) if isinstance(body, dict) else None
@@ -765,12 +795,31 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         ("browser", consent.KEEP_BROWSER),
         ("browser_images", consent.KEEP_BROWSER_IMAGES),
     ):
-        value = body.get(field, keep) if isinstance(body, dict) else keep
-        if value is not keep and not isinstance(value, bool):
+        grant_field = consent.GRANT_FIELDS.get(field, field)
+        named = [name for name in dict.fromkeys((field, grant_field)) if name in body]
+        if len(named) > 1 or any(not isinstance(body[name], bool) for name in named):
             await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="invalid_body")
+            once = ", under one name" if len(named) > 1 else ""
             return web.json_response(
-                {"error": f'"{field}" must be true or false', "code": _CODE_INVALID_BODY},
+                {"error": f'"{field}" must be true or false{once}', "code": _CODE_INVALID_BODY},
                 status=400,
+            )
+        value = body[named[0]] if named else keep
+        # A yes from a page that shows the description this scope had before it was
+        # re-keyed. Refused whole and out loud: storing it would record a consent to a
+        # text its owner did not see, and dropping it would leave them a switch that
+        # looks answered.
+        if value is True and named[0] != grant_field:
+            await _audit(
+                request, operation=OP_CONSENT_PUT, outcome="denied", error="disclosure_changed"
+            )
+            return web.json_response(
+                {
+                    "error": "the description of this switch changed; reload the page, "
+                    "read it and turn the switch on there",
+                    "code": _CODE_DISCLOSURE_CHANGED,
+                },
+                status=409,
             )
         scopes[field] = value
 
@@ -962,6 +1011,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             f"browser_images={consent.consented_browser_images(state)}"
         ),
     )
+    _tell_dashboards(request)
     judge_withdrawn = await asyncio.to_thread(_judge_withdrawn)
     return web.json_response(
         await asyncio.to_thread(_payload, state, denied=withdrawn, judge_denied=judge_withdrawn)
@@ -1433,6 +1483,8 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
         outcome="allowed",
         resources=f"decisions.provider endpoint={endpoint} model={model} consent_carried={carried}",
     )
+    # Again after the config frame: the consent carried to the new address came later.
+    _tell_dashboards(request)
     return web.json_response(await asyncio.to_thread(_provider_payload))
 
 

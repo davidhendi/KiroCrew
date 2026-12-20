@@ -131,6 +131,7 @@ from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
 from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
+from kiro_crew.decisions.scan_text import redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -454,6 +455,11 @@ def scrubbed(text: object, limit: int) -> str:
     one old memory quoting an env file would then stop the point firing on that
     store for good. Replacing the match keeps the question answerable.
 
+    A memory can quote JSON text, so it is also read with its escapes undone
+    (``scan_text.redact_readings``). It runs under ``redaction_switch.always_scan``: the
+    decision model is not the owner, so a caller inside a chat turn's seam gets the same
+    result.
+
     Clipped AFTER redaction: clipping first can cut a secret into a fragment no
     redactor matches. A HEAD clip, since a memory's opening says what it is about.
 
@@ -464,8 +470,10 @@ def scrubbed(text: object, limit: int) -> str:
         return ""
     try:
         from kiro_crew.security import redact
+        from kiro_crew.security.redaction_switch import always_scan
 
-        cleaned = redact(raw)
+        with always_scan():
+            cleaned = redact_readings(raw, lambda value: redact(value))
     except Exception:
         # A scan that did not complete cannot clear text for the wire. Dropping
         # the snippet is a worse question, not a worse outcome: the gate would

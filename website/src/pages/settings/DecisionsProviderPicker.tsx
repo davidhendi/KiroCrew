@@ -29,6 +29,7 @@ import {
   isRefusedSageMaker,
   providerPermitted,
   savedEntryNotAnswering,
+  refreshDecisionsReads,
   stillSendingSentence,
 } from './decisionsProviderQuery'
 
@@ -470,12 +471,7 @@ export function DecisionsProviderPicker({
     },
     // The endpoint moved, so the consent row's "sent to" line and the config read
     // both change with it.
-    onSettled: () =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: DECISIONS_PROVIDER_QUERY_KEY }),
-        qc.invalidateQueries({ queryKey: ['decisionsConsent'] }),
-        qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
-      ]),
+    onSettled: () => refreshDecisionsReads(qc),
   })
   const removeMut = useMutation({
     mutationFn: (id: string) => api.removeDecisionsLocalModel(id),

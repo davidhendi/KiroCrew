@@ -195,7 +195,18 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   // `['voiceConfig']`, is invalidated below rather than listed in
   // `ALL_TARGETS`, so a turn-end frame does not re-read it.
   voice: [],
+  // Pushed when a `decisions` config key, the Decisions consent or its provider changes,
+  // from any window, the CLI or an editor. The two answers below follow it as well.
+  decisions: [{ queryKey: ['kirocrewConfig'] }],
 }
+
+/** With the config, what the Decisions card writes its lines from (`refreshDecisionsReads`).
+ *  Each read records an audit row, so these are invalidated for a `decisions` frame alone
+ *  and are not in `ALL_TARGETS`: a turn-end frame does not re-read them. */
+const DECISIONS_ANSWERS: readonly RefreshTarget[] = [
+  { queryKey: ['decisionsConsent'] },
+  { queryKey: ['decisionsProvider'] },
+]
 
 /** Invalidate one cache a frame made stale. The crew registry (and the roster under
  *  it) is marked stale but not read while the tab is hidden: nobody sees it, and the
@@ -284,7 +295,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers', 'voice',
+  'mcp_servers', 'voice', 'decisions',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -335,6 +346,7 @@ const isTurnEndOnly = (kinds?: readonly string[]) => !!kinds?.length && kinds.ev
 export function invalidateRefreshQueries(
   qc: QueryClient, kinds?: readonly string[], onCronsStale?: () => void, onOthersStale?: () => void,
 ): void {
+  if (kinds?.includes('decisions')) for (const target of DECISIONS_ANSWERS) qc.invalidateQueries(target)
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)

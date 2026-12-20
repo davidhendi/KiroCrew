@@ -57,6 +57,7 @@ from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.pool import off_loop
+from kiro_crew.decisions.scan_text import UnreadDepthError, scan_texts
 from kiro_crew.decisions.types import (
     SCORE_MAX_LEVELS,
     SCORE_MIN_LEVELS,
@@ -69,7 +70,6 @@ from kiro_crew.decisions.types import (
     Question,
     Score,
     is_model_id,
-    question_texts,
 )
 
 logger = logging.getLogger(__name__)
@@ -190,7 +190,8 @@ ERROR_SCRUBBED_CREDENTIAL = "scrubbed:credential"
 ERROR_SCRUBBED_URL = "scrubbed:exfiltration-url"
 ERROR_SCRUBBED_SCAN_FAILED = "scrubbed:scan-failed"
 #: The unclipped text was longer than :data:`MAX_UNCLIPPED_SCAN_CHARS`, so it was
-#: not scanned. Its own category so a long paste never reads as a scanner fault.
+#: not scanned, or a string held more levels of escaping than the scan undoes
+#: (``scan_text.MAX_LEVELS``). Its own category so neither reads as a scanner fault.
 ERROR_SCRUBBED_SCAN_BOUND = "scrubbed:scan-bound"
 #: ``provider.model`` is not a model id (``types.MODEL_ID_RE``). The field is in
 #: the agent-writable config and goes on the wire verbatim, so anything but a
@@ -506,16 +507,18 @@ _provider_error_warned: set[tuple[str, str]] = set()
 _unscoped_warned: set[str] = set()
 
 
-#: Which KEYSTONE FIELD each scoped point's consent is recorded in, as
-#: ``point -> state key``. The dashboard's per-point panel writes this exact key back
-#: through ``PUT /api/decisions/consent``. Built from the same sets as the enforcement
-#: table below, so a point is both enforced and listed;
-#: ``test_decisions_memory_text_scope.py`` and ``test_decisions_consent.py`` pin the two
-#: against each other.
+#: Which SCOPE each scoped point's consent is recorded under, as ``point -> scope
+#: name``. The dashboard's per-point panel writes this exact name back through
+#: ``PUT /api/decisions/consent``, and ``consent.consented_<name>`` reads it. The
+#: name is also the keystone field for every scope but ``nudge_evidence`` and ``memory_text``,
+#: stored under ``consent.STATE_KEY_NUDGE_EVIDENCE`` and ``consent.STATE_KEY_MEMORY_TEXT``
+#: (re-keyed, see there). Built from the same sets as the enforcement table below, so a point
+#: is both enforced and listed; ``test_decisions_memory_text_scope.py`` and
+#: ``test_decisions_consent.py`` pin the two against each other.
 POINT_SCOPE_KEYS: dict[str, str] = {
     **{p: _consent.STATE_KEY_COMPACTION for p in POINTS_NEEDING_COMPACTION},
-    **{p: _consent.STATE_KEY_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
-    **{p: _consent.STATE_KEY_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
+    **{p: _consent.SCOPE_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
+    **{p: _consent.SCOPE_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
     **{p: _consent.STATE_KEY_BROWSER for p in POINTS_NEEDING_BROWSER},
     **{p: _consent.STATE_KEY_DESKTOP_TEXT for p in POINTS_NEEDING_DESKTOP_TEXT},
 }
@@ -590,8 +593,8 @@ def _scope_consented(point: str | None, state: dict) -> bool:
 
 
 #: Scopes a caller may require for ONE request on top of its point's own
-#: (``decide(scopes=...)``), keyed by the keystone field the consent card writes,
-#: as ``field -> (keystone reader, the switch's own words)``. For a point whose
+#: (``decide(scopes=...)``), keyed by the scope name the consent card writes, as
+#: ``name -> (keystone reader, the switch's own words)``. For a point whose
 #: requests mostly send what the main switch covers but sometimes carry a wider
 #: category: ``model.route`` classifies an owner-typed message on a chat turn and
 #: an agent-written tool argument on a sub-agent start.
@@ -603,7 +606,7 @@ REQUEST_SCOPES: dict[str, tuple[str, str]] = {
     ),
     # A browser request that carries site notes kept from earlier runs
     # (``browser_harness.judge``): retained text, so the recalled-memory consent.
-    _consent.STATE_KEY_MEMORY_TEXT: ("consented_memory_text", "the text of recalled memories"),
+    _consent.SCOPE_MEMORY_TEXT: ("consented_memory_text", "the text of recalled memories"),
 }
 
 
@@ -992,31 +995,6 @@ def _budget(name: str, default: int, config: Any | None = None) -> int:
     return max(0, value)
 
 
-def _scan_text(state: dict | str, questions: list[Question], model: str = "") -> str:
-    """Everything the scrub must clear, as one string.
-
-    The questions and the provider model id are scanned alongside the state
-    because they leave the machine in the same request: "the state was clean" says
-    nothing about the rubric sent with it, and ``provider.model`` comes from the
-    agent-writable config. A ``dict`` is rendered with ``json.dumps`` rather than
-    ``str()``, which can elide content behind a ``__repr__`` -- rendering the way
-    the wire will is what makes the scan see what the wire sees.
-    """
-    if isinstance(state, str):
-        rendered = state
-    else:
-        import json
-
-        try:
-            rendered = json.dumps(state, ensure_ascii=False, default=str)
-        except (TypeError, ValueError):
-            rendered = repr(state)
-    parts = [rendered, model]
-    for question in questions:
-        parts.extend(question_texts(question))
-    return "\n".join(parts)
-
-
 def scrub_reason(
     state: dict | str,
     questions: list[Question],
@@ -1027,25 +1005,46 @@ def scrub_reason(
     """A :data:`SCRUB_ERRORS` category, or ``None`` when the request may be sent.
 
     The model id (agent-writable config) is bounded to an identifier first. Then the
-    local regex, then both canonical scanners over state, questions and model; any
+    local regex, then both canonical scanners over state, questions and model, each
+    string as written and with its JSON escapes undone (``scan_text.scan_texts``); any
     warning, or a scanner that fails, refuses the whole request. The reason is a
     category, never the matched text, which would put the credential into the log.
 
     *unclipped* is scanned but never sent: the text a point clipped to build *state*,
     since a credential cut in half matches no pattern yet would still go on the wire.
     Text longer than :data:`MAX_UNCLIPPED_SCAN_CHARS` refuses unread.
+
+    The credential pass runs under ``redaction_switch.always_scan``: a chat turn's
+    points run inside its CHAT seam, where the redaction setting would skip the pass,
+    and the decision model is not the owner.
     """
     if not is_model_id(model):
         return ERROR_SCRUBBED_MODEL
     if len(unclipped) > MAX_UNCLIPPED_SCAN_CHARS:
         return ERROR_SCRUBBED_SCAN_BOUND
-    text = _scan_text(state, questions, model) + "\n" + unclipped
+    try:
+        for text in scan_texts(state, questions, model, unclipped):
+            reason = _text_scrub_reason(text)
+            if reason is not None:
+                return reason
+    except UnreadDepthError:
+        return ERROR_SCRUBBED_SCAN_BOUND
+    except Exception:
+        logger.warning("decisions: the state could not be read; refusing it")
+        return ERROR_SCRUBBED_SCAN_FAILED
+    return None
+
+
+def _text_scrub_reason(text: str) -> str | None:
+    """:func:`scrub_reason` for one text."""
     if _CREDENTIAL_RE.search(text) is not None:
         return ERROR_SCRUBBED_CREDENTIAL
     try:
         from kiro_crew.security.redaction import redact_credentials
+        from kiro_crew.security.redaction_switch import always_scan
 
-        _cleaned, warnings = redact_credentials(text)
+        with always_scan():
+            _cleaned, warnings = redact_credentials(text)
     except Exception:
         logger.warning("decisions: credential scan failed; refusing the state")
         return ERROR_SCRUBBED_SCAN_FAILED
@@ -1250,7 +1249,7 @@ async def decide(
     callers leave it unset.
 
     *extra* is written onto whichever row this call produces (a split menu's round,
-    a shared turn id) and is never sent, so ``_scan_text`` skips it; a key naming a
+    a shared turn id) and is never sent, so ``scan_texts`` skips it; a key naming a
     core row field is dropped by the log. A refusal that writes no row (no consent,
     unknown point, unsampled) writes no extra either.
 

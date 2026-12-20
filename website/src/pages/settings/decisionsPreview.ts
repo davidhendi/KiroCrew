@@ -161,6 +161,34 @@ export const DECISIONS_NUDGE_WAKE_PROVIDERS = ['auto', 'jev', 'llm'] as const
  */
 export const DECISIONS_LANE_LLM = 'llm'
 
+/** Which note says what the small model judges and what is sent to it. */
+export type JudgeLaneNote = 'decisions_off' | 'chosen_on' | 'automatic_on' | 'blocked'
+
+/**
+ * The note for a row on which the small model judges, or `null` while the decision model
+ * does or nobody does: a row that is not active (a share of 0%, no model to call, a
+ * policy) has nobody answering, whichever lane it names.
+ *
+ * The row's `lane` is `gate.judge_lane`'s own answer. It names the small model for two
+ * reasons: the owner chose it, or the judge is on Automatic and the decision model is not
+ * armed. Either way a loop with conditions of its own is judged, and its text sent,
+ * whatever the switches read (`judge_tick._judge_tick_is_quiet`), so every note says so.
+ * *decisionsOn* is whether this panel draws its switch, which the note then speaks of.
+ * *blocked* is consent no switch here can bring to bear: the
+ * address moved, or the administrator refuses the model.
+ */
+export function judgeLaneNote(
+  row: Pick<DecisionPointRow, 'lane' | 'status'>,
+  provider: string,
+  blocked: boolean,
+  decisionsOn: boolean,
+): JudgeLaneNote | null {
+  if (row.lane !== DECISIONS_LANE_LLM || row.status !== POINT_ACTIVE) return null
+  if (blocked) return 'blocked'
+  if (!decisionsOn) return 'decisions_off'
+  return provider === DECISIONS_LANE_LLM ? 'chosen_on' : 'automatic_on'
+}
+
 /**
  * The one vault entry the provider credential may come from. `provider.api_key`
  * honours exactly `secret://TYPESAFE_API_KEY` and nothing else, because
@@ -328,6 +356,16 @@ export interface DecisionsView {
   browser: boolean
   browserImages: boolean
   /**
+   * What the browser's steps send this address once consent stands for it, or `null`
+   * when the gateway does not say. See `browserEgressLine`.
+   */
+  browserSends: { outlines: boolean; screenshots: boolean } | null
+  /**
+   * Scopes the owner turned on under an earlier description that named less, so the
+   * card can say why the switch reads off. Empty for an owner who never did.
+   */
+  lapsedScopes: readonly string[]
+  /**
    * The prior-conversation CEILING the owner reviewed, in characters.
    *
    * From the KEYSTONE, not from `config.json`. The two differ exactly when an agent
@@ -362,6 +400,8 @@ const UNSUPPORTED: DecisionsView = {
   desktopText: false,
   browser: false,
   browserImages: false,
+  browserSends: null,
+  lapsedScopes: [],
   historyBudget: 0,
   points: [],
 }
@@ -418,6 +458,8 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       desktopText: false,
       browser: false,
       browserImages: false,
+      browserSends: null,
+      lapsedScopes: [],
       historyBudget: 0,
     }
   }
@@ -450,6 +492,13 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
   // Exact `true`s as well; an older gateway omits both and they read as off.
   const browser = root.browser === true
   const browserImages = root.browser_images === true
+  const sends = asRecord(root.browser_sends)
+  const browserSends = sends
+    ? { outlines: sends.outlines === true, screenshots: sends.screenshots === true }
+    : null
+  const lapsedScopes = Array.isArray(root.lapsed_scopes)
+    ? root.lapsed_scopes.filter((s): s is string => typeof s === 'string')
+    : []
   // A whole non-negative number or nothing: an older gateway omits the field, and a
   // value nobody can read back as a budget is not one. 0 either way, which is the
   // shipped default and the least that can leave.
@@ -469,8 +518,55 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     desktopText,
     browser,
     browserImages,
+    browserSends,
+    lapsedScopes,
     historyBudget,
   }
+}
+
+/** Which sentence about the browser's two switches stands beside the main switch. */
+export type BrowserEgressLine =
+  | 'start_both'
+  | 'start_outlines'
+  | 'start_none'
+  | 'agree_both'
+  | 'agree_outlines'
+  | 'agree_none'
+  | 'off'
+  | 'on_both'
+  | 'on_outlines'
+  | 'on_no_images'
+  | 'unsampled'
+
+/**
+ * The line that says what the browser's switches do to the main one, from the answers
+ * the gateway holds. While consent stands it names what is on; until then it names what
+ * turning Decisions on also starts, because both switches are drawn only after that.
+ * At a share of 0% the gate asks for no session, so in every state it says that alone.
+ * `null` when the administrator refuses the model, since turning the switch on starts
+ * nothing, and when the gateway does not say what goes. `decisionsGateTable.json` holds
+ * the gate's own answer for each state, and a test holds this line to it.
+ */
+export function browserEgressLine(
+  view: Pick<DecisionsView, 'enabled' | 'endpointMoved' | 'withdrawn' | 'bucket' | 'browser' | 'browserImages' | 'browserSends'>,
+): BrowserEgressLine | null {
+  if (view.withdrawn) return null
+  if (view.bucket === 0) return 'unsampled'
+  const sends = view.browserSends
+  if (!sends) return null
+  if (view.endpointMoved) {
+    // The switch reads on, but for the address left behind: what starts something here is
+    // agreeing to the new one.
+    if (!sends.outlines) return 'agree_none'
+    return sends.screenshots ? 'agree_both' : 'agree_outlines'
+  }
+  if (!view.enabled) {
+    if (!sends.outlines) return 'start_none'
+    return sends.screenshots ? 'start_both' : 'start_outlines'
+  }
+  if (!sends.outlines) return 'off'
+  if (!view.browserImages) return 'on_outlines'
+  return sends.screenshots ? 'on_both' : 'on_no_images'
 }
 
 /** Combine the two reads into the card's one view. */
