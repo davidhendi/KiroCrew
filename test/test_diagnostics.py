@@ -750,9 +750,10 @@ def test_midline_authorization_header_is_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        "ERROR request failed; request used Authorization: Basic "
+        "13:00:00 ERROR request failed; request used Authorization: Basic "
         "TWlkTGluZUxFQUsxMjNhYmM=\n"
-        "note: the x-api-key: MIDLINEkey456xyz was rejected\nplain\n"
+        "13:00:01 WARNING note: the x-api-key: MIDLINEkey456xyz was rejected\n"
+        "13:00:02 INFO plain\n"
     )
     r = diagnostics.collect_bundle(
         note="repro: sent Authorization: Bearer NOTEleak789tok",
@@ -861,10 +862,10 @@ def test_quoted_serialized_headers_are_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        '{"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
-        "{'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
-        '"set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
-        "keep this line\n"
+        '13:00:00 INFO {"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
+        "13:00:01 INFO {'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
+        '13:00:02 INFO "set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
+        "13:00:03 INFO keep this line\n"
     )
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
     with zipfile.ZipFile(r.zip_path) as z:
