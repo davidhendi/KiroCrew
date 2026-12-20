@@ -274,17 +274,17 @@ def _next_persist_seq(self: TaskRunner) -> int:
     return self._persist_seq
 
 
-def _commit_snapshot(self: TaskRunner, seq: int, payload: str) -> None:
+def _commit_snapshot(self: TaskRunner, seq: int, payload: str) -> bool:
     # Serialize concurrent writers and enforce monotonic ordering under the
     # lock: a stale snapshot (older seq) whose offloaded write is scheduled
-    # late must never overwrite a newer one that already landed.
+    # late must never overwrite a newer one that already landed (False: skipped).
     with self._persist_lock:
         if self._snapshot_recovery_incomplete:
             raise TaskSnapshotError(
                 "Task snapshot recovery incomplete; restart after storage recovers"
             )
         if seq < self._persist_written:
-            return
+            return False
         if seq < self._persist_failed:
             raise TaskSnapshotError("A newer task snapshot failed; retry the operation")
         try:
@@ -302,9 +302,10 @@ def _commit_snapshot(self: TaskRunner, seq: int, payload: str) -> None:
                 "Task snapshot persistence failed; retry the operation"
             ) from None
         self._persist_written = seq
+        return True
 
 
-async def _apersist_runs(self: TaskRunner) -> None:
+async def _apersist_runs(self: TaskRunner) -> bool:
     """Persist the runs registry without blocking the event loop.
 
     The JSON snapshot is built synchronously on THIS (event-loop) thread —
@@ -315,7 +316,7 @@ async def _apersist_runs(self: TaskRunner) -> None:
     a slow/full disk can't stall the loop, while a per-snapshot sequence
     number preserves write ordering. Every production mutation API awaits
     this method before returning, preserving durability without blocking
-    unrelated gateway work.
+    unrelated gateway work. False means a newer snapshot had landed instead.
     """
     seq = self._next_persist_seq()
     payload = self._serialize_runs()
@@ -334,7 +335,7 @@ async def _apersist_runs(self: TaskRunner) -> None:
         if not worker.cancelled():
             worker.exception()
         raise asyncio.CancelledError
-    worker.result()
+    return worker.result()
 
 
 def _load_runs(self: TaskRunner) -> None:

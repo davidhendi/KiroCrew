@@ -15,7 +15,7 @@ Instance fields read: ``_run_session_keys``.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.task_models import Project
@@ -67,6 +67,8 @@ class WorkflowRunPublisher(Protocol):
         source_format: str = "",
         clear_definition: bool = False,
     ) -> bool: ...
+
+    async def set_name(self, run_id: str, name: str) -> bool: ...
 
     async def step(
         self,
@@ -263,16 +265,50 @@ async def _workflow_rebind(self: TaskRunner, run: Project) -> None:
             ):
                 return
             await service.rebind(run.workflow_run_id, task, task_id=run.task_id)
+        else:
+            await _workflow_publish_name(run, service, self._apersist_runs)
         await service.phase(run.workflow_run_id, "Execution")
     except Exception:
         logger.warning("TaskRunner workflow publication failed to bind", exc_info=True)
+
+
+async def _workflow_publish_name(
+    run: Project, service: WorkflowRunPublisher, checkpoint: Callable[[], Awaitable[bool]]
+) -> None:
+    """Give the record the name a written project checkpoint holds (rebind and terminal).
+
+    A background start registers it under the spec file's stem, and a Projects rename
+    lands between starts. The checkpoint comes first, so the record is never ahead of
+    Projects; a checkpoint superseded across a rename is retried once, and a failed one
+    skips the rename.
+    """
+    saved = True
+    try:
+        record = service.status(run.workflow_run_id)
+        for _attempt in range(2):
+            name = run.name  # the checkpoint below snapshots this name before it awaits
+            if not name or not record or record.get("name", name) == name:
+                break
+            # Superseded, it still counts while run.name holds: the newer snapshot has it.
+            if await checkpoint() or run.name == name:
+                saved = await service.set_name(run.workflow_run_id, name)
+                break
+    except Exception:
+        saved = False
+    if not saved:
+        logger.warning("TaskRunner workflow publication failed to save the run name")
 
 
 async def _workflow_finalize(self: TaskRunner, run: Project) -> None:
     service = self._workflow_service
     if service is None or not run.workflow_run_id:
         return
+    cancelled = False
     try:
+        try:
+            await _workflow_publish_name(run, service, self._apersist_runs)
+        except asyncio.CancelledError:
+            cancelled = True  # the terminal publication still runs, then the cancel
         result = {"task_id": run.task_id, "status": run.status}
         if run.status == "completed":
             await service.finish(run.workflow_run_id, result)
@@ -286,6 +322,8 @@ async def _workflow_finalize(self: TaskRunner, run: Project) -> None:
             )
     except Exception:
         logger.warning("TaskRunner workflow publication failed to finalize", exc_info=True)
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 async def _workflow_delete_link(self: TaskRunner, run: Project) -> None:
