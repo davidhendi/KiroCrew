@@ -16,7 +16,9 @@ character too, and its head is decoded first: only a run whose head reads as tex
 is decoded whole, while :data:`DECODE_BUDGET` lasts; past it such a run is withheld
 (one hit) rather than passed unread. A stream window that ends inside a run holds it
 while the whole text may still mask it, and withholds it past :data:`TEXT_HOLD_MAX`,
-so no part of a run the whole text masks is committed as written.
+so no part of a run the whole text masks is committed as written. A run that starts
+with a JSON string escape's letters (``\\n`` and then a base64 run, in JSON text) is
+read again from where the escape ends; that read only adds hits.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from collections.abc import Callable, Iterator
 from itertools import compress, repeat
 from operator import ge
 
-from .charsets import ALNUM
+from .charsets import ALNUM, blank_json_escapes
 from .model import TAIL_ENCRUN, Hit
 from .table import EncodedRow
 
@@ -204,15 +206,32 @@ def _hold(
             )
 
 
-def _runs(text: str, split: bytes, min_length: int) -> Iterator[tuple[int, str]]:
-    """Every run of at least *min_length* characters *split* keeps, with its start.
+def _runs(
+    text: str, split: bytes, min_length: int, view: str | None = None
+) -> Iterator[tuple[int, str]]:
+    """Every run of at least *min_length* characters *split* keeps, with its start; then,
+    with *view*, each run of *view* that starts inside a run of *text*.
+
+    *view* is *text* with each JSON string escape written as blanks, one index for one
+    (``charsets.blank_json_escapes``), so a run that starts with an escape's letters
+    (``\\n`` and then a base64 run, in JSON text) is read from where the escape ends."""
+    kept = text.encode("latin-1", "replace").translate(split)
+    yield from _placed(kept, text, min_length)
+    if view is None or view is text:
+        return
+    for pos, run in _placed(view.encode("latin-1", "replace").translate(split), view, min_length):
+        if pos and kept[pos - 1] != _BLANK:
+            yield pos, run
+
+
+def _placed(kept: bytes, text: str, min_length: int) -> Iterator[tuple[int, str]]:
+    """The runs of *kept*, *text* mapped through a split table, with their starts.
 
     One byte per character, so a byte offset is a character offset; a non-Latin-1
     character is written as ``?``, which no alphabet here holds. Text outside ASCII
     blanks almost every other byte, so a Python step per piece between blanks costs
     more than the scan: ``bytes.split()`` drops the empty pieces and C
     iterators the short ones, and only a long run is placed, with ``find``."""
-    kept = text.encode("latin-1", "replace").translate(split)
     pieces = kept.split()
     pos = 0
     for run in compress(pieces, map(ge, map(len, pieces), repeat(min_length))):
@@ -242,7 +261,8 @@ def detect_encoded(
     opens: list[int] = []
     budget = DECODE_BUDGET
     n = len(text)
-    for start, run in _runs(text, _SPLIT, row.min_length):
+    view = blank_json_escapes(text)
+    for start, run in _runs(text, _SPLIT, row.min_length, view):
         end = start + len(run)
         if end == n and not final:
             _hold(start, run, _text_head, row, hits, opens)
@@ -262,7 +282,7 @@ def detect_encoded(
         if decoded is not None and holds_secret(decoded, depth + 1):
             hits.append(Hit(start, stop, row.id, row.tier, "encoded", "fixed_format"))
     # Hex digits are base64 characters too, but a hex run reads as base64 noise: its own read.
-    for start, run in _runs(text, _HEX_SPLIT, row.min_length):
+    for start, run in _runs(text, _HEX_SPLIT, row.min_length, view):
         end = start + len(run)
         if end == n and not final:
             _hold(start, run, _hex_text_head, row, hits, opens)
@@ -278,7 +298,7 @@ def detect_encoded(
             hits.append(Hit(start, end, row.id, row.tier, "encoded", "fixed_format"))
     if "%" not in text:
         return hits, opens
-    for start, run in _runs(text, _PERCENT_SPLIT, row.min_length):
+    for start, run in _runs(text, _PERCENT_SPLIT, row.min_length, view):
         if "%" not in run:
             continue
         end = start + len(run)

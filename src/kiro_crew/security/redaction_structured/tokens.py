@@ -5,7 +5,10 @@ finds candidates; around each, the token is read by set membership and checked i
 order: prefix, body alphabet and length per part, right boundary, checksum. A row
 with a checksum skips both boundaries, because the checksum alone decides it. A
 Secret row without one skips a body a documented example writes
-(``xoxb-your-bot-token``, ``sk_live_xxxxxxxx``). Two Secret tokens written with
+(``xoxb-your-bot-token``, ``sk_live_xxxxxxxx``). A JSON string escape right before a
+format token, a JOSE token or an AWS secret key (``\\n``, ``\\t``, ``\\u000a``) is a left
+boundary: it reads as a break, not as a word the token is glued to
+(``charsets.after_json_escape``). Two Secret tokens written with
 nothing between them, the first after a character no Secret token holds, are read
 as a pair (``_glued_pair``), and so are a JWT, JWE or link token and a Secret format
 token or another JOSE token glued to it: ``_glued_pair`` when the format token comes
@@ -24,7 +27,7 @@ from __future__ import annotations
 import bisect
 from collections.abc import Callable, Iterable
 
-from .charsets import B64URL, B64URL_DOT, cached, run_end
+from .charsets import B64URL, B64URL_DOT, after_json_escape, cached, json_escape_at, run_end
 from .checks import CHECKSUMS, b64url_json_object, is_placeholder, is_placeholder_body
 from .model import SECRET, Hit
 from .table import FormatRow, JoseRow, PairRow, Part
@@ -94,7 +97,7 @@ def detect_formats(
             glued = row.checksum is not None
             i = text.find(prefix)
             while i != -1:
-                if glued or i == 0 or text[i - 1] not in row.left:
+                if glued or i == 0 or text[i - 1] not in row.left or after_json_escape(text, i):
                     r = run_end(text, i, row.run_chars, row.max_total + 1)
                     if not final and r == n and r - i <= row.max_total:
                         opens.append(i)
@@ -119,7 +122,11 @@ def detect_formats(
                         if (
                             row.tier == SECRET
                             and i >= origin
-                            and (i == 0 or text[i - 1] not in token_chars)
+                            and (
+                                i == 0
+                                or text[i - 1] not in token_chars
+                                or after_json_escape(text, i)
+                            )
                         ):
                             pair = _glued_pair(text, i, prefix, row, rows, jose, final, opens)
                             if pair is not None and pair.end > covered:
@@ -355,7 +362,7 @@ def detect_jose(
     multi, link, hold, lefts = cached(rows, _jose_plan)
     run_from, run_to = -1, -1
     while i != -1:
-        prev = text[i - 1] if i else ""
+        prev = text[i - 1] if i and not after_json_escape(text, i) else ""
         if prev and prev in lefts:
             i = text.find("eyJ", i + 1)
             continue
@@ -392,7 +399,8 @@ def _jose_hits(
     """The JOSE readings at ``i``, whose base64url-and-dot run ends at ``r``.
 
     ``prev`` is the character before ``i``, which a row's left boundary may refuse;
-    empty when there is none or when another token decides where this one starts.
+    empty when there is none, when a JSON string escape comes before ``i``, or when
+    another token decides where this one starts.
     ``formats`` are the Secret tokens a link token may have glued after it
     (``_link_at``); with none, a link token is read only where its right boundary holds.
     """
@@ -529,6 +537,10 @@ class _KeyIds:
         return False
 
 
+#: A key ID (20 characters) and the boundary character after it.
+_ID_LEN = 21
+
+
 def detect_pairs(
     text: str,
     rows: tuple[PairRow, ...],
@@ -547,9 +559,8 @@ def detect_pairs(
         reach = row.window + row.length + 1
         windows = [(max(0, s - reach), min(n, e + reach)) for s, e in ids]
         # A key ID still to come could pair with a candidate near the end.
-        id_len = 21  # key ID (20) plus the boundary character after it
         if not final:
-            windows.append((max(0, n - (row.window + row.length + id_len + 2)), n))
+            windows.append((max(0, n - (row.window + row.length + _ID_LEN + 2)), n))
         for lo, hi in _merge(windows):
             pos = lo
             while pos < hi:
@@ -562,32 +573,62 @@ def detect_pairs(
                 if a > 0 and text[a - 1] in row.left:
                     pos = run_end(text, pos, row.chars)
                     continue
-                b = run_end(text, pos, row.chars, row.length + 1 - (pos - a))
-                second: tuple[int, FormatRow] | None = None
-                if b - a > row.length:
-                    pos = run_end(text, b, row.chars)
-                    # The value may end where a Secret token glued to it starts.
-                    b = a + row.length
-                    second = _glued_second(text, b, formats, final, a, opens)
-                    if second is None:
-                        continue
-                else:
-                    pos = b
-                if b == n and not final:
-                    opens.append(a)
-                    continue
-                if b - a != row.length:
-                    continue
-                if second is None and b < n and text[b] in row.right:
-                    continue
-                value = text[a:b]
-                if row.allow_suffixes and value.endswith(row.allow_suffixes):
-                    continue
-                if is_placeholder(value):
-                    continue
-                if key_ids.near(a, b, row.window):
-                    hits.append(Hit(a, b, row.id, row.tier, "key_id_pair", "key_id_pair"))
-                    hits += _glued_hit(b, second)
-                elif not final and n < b + row.window + id_len:
-                    opens.append(a)
+                found, after = _pair_at(text, a, pos, row, key_ids, final, formats, opens)
+                # A JSON string escape the run starts with is a break before the value:
+                # a run that gives no pair as written is read again from where the escape
+                # ends.
+                k = 0 if found else json_escape_at(text, a)
+                if k:
+                    found, again = _pair_at(
+                        text, a + k, max(pos, a + k), row, key_ids, final, formats, opens
+                    )
+                    after = max(after, again)
+                hits += found
+                pos = after
     return hits, opens
+
+
+def _pair_at(
+    text: str,
+    a: int,
+    pos: int,
+    row: PairRow,
+    key_ids: _KeyIds,
+    final: bool,
+    formats: tuple[FormatRow, ...],
+    opens: list[int],
+) -> tuple[list[Hit], int]:
+    """The hits of a value that starts at ``a``, which the scan reached at ``pos``, and
+    where the scan goes on."""
+    n = len(text)
+    b = run_end(text, pos, row.chars, row.length + 1 - (pos - a))
+    second: tuple[int, FormatRow] | None = None
+    if b - a > row.length:
+        pos = run_end(text, b, row.chars)
+        # The value may end where a Secret token glued to it starts.
+        b = a + row.length
+        second = _glued_second(text, b, formats, final, a, opens)
+        if second is None:
+            return [], pos
+    else:
+        pos = b
+    if b == n and not final:
+        opens.append(a)
+        return [], pos
+    if b - a != row.length:
+        return [], pos
+    if second is None and b < n and text[b] in row.right:
+        return [], pos
+    value = text[a:b]
+    if row.allow_suffixes and value.endswith(row.allow_suffixes):
+        return [], pos
+    if is_placeholder(value):
+        return [], pos
+    if key_ids.near(a, b, row.window):
+        return [
+            Hit(a, b, row.id, row.tier, "key_id_pair", "key_id_pair"),
+            *_glued_hit(b, second),
+        ], pos
+    if not final and n < b + row.window + _ID_LEN:
+        opens.append(a)
+    return [], pos

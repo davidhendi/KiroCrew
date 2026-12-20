@@ -39,7 +39,23 @@ from dataclasses import replace
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
-from .charsets import ALNUM, ascii_lower, fold_wide
+from .charsets import (
+    _BACKSLASHES_MAX,
+    ALNUM,
+    _escape_around,
+    ascii_lower,
+    blank_json_escapes,
+    decoded_opens,
+    decoded_reading,
+    escaped_quote,
+    fold_wide,
+    json_decoded,
+    json_string_lines,
+    json_views,
+    outside_json_escapes,
+    outside_string_ends,
+    run_start,
+)
 from .checks import (
     _SHORTCUT_MIN,
     MASK_CHARS,
@@ -50,7 +66,7 @@ from .checks import (
     reads_as_words,
     session_name,
 )
-from .model import PLAN_TAGS, TAIL_LINE, Hit
+from .model import PLAN_TAGS, TAIL_JSON_LINE, TAIL_LINE, Hit
 from .table import HeaderRow
 
 # A name is read where it is not the tail of a longer one: ``x-api-key`` is not ``api-key``,
@@ -191,19 +207,34 @@ def _skip(text: str, i: int, chars: str) -> int:
     return i
 
 
-def _after_name(text: str, end: int) -> int | None:
-    """Where the value starts after a header name ending at *end*: ``: v``, ``": "v``,
-    or an assignment ``= v`` / ``="v"`` (a header set from a variable or a config)."""
-    i = end
+def _quote(text: str, i: int) -> int:
+    """The length of the quote at *i*: 1, 2 for an escaped one (``\\"``), 0 for none."""
     if i < len(text) and text[i] in _QUOTES:
-        i += 1
-    i = _skip(text, i, _BLANKS)
+        return 1
+    return 2 if escaped_quote(text, i) else 0
+
+
+def _close(text: str, end: int) -> int:
+    """*end*, where a value an escaped quote opens stops, or the backslash before it when an
+    escaped quote ends it (an unquoted value's mask ends there through :func:`_escape_end`)."""
+    return end - 1 if escaped_quote(text, end - 1) else end
+
+
+def _after_name(text: str, end: int, member: bool = False) -> int | None:
+    """Where the value starts after a header name ending at *end*: ``: v``, ``": "v``,
+    or an assignment ``= v`` / ``="v"`` (a header set from a variable or a config).
+    With *member*, a name an escaped quote closes (a member name of a JSON-encoded
+    object, ``\\"X-API-Key\\": ``) has a value only where a quote opens it: an unquoted
+    expression after it (``os.environ[...]``) is not read as one, as before."""
+    q = _quote(text, end)
+    i = _skip(text, end + q, _BLANKS)
     if i >= len(text) or text[i] not in ":=":
         return None
     i = _skip(text, i + 1, _BLANKS)
-    if i < len(text) and text[i] in _QUOTES:
-        i += 1
-    return i
+    v = _quote(text, i)
+    if member and q == 2 and not v:
+        return None
+    return i + v
 
 
 def _value(text: str, start: int, stops: frozenset[str] | None) -> int:
@@ -234,9 +265,19 @@ def _basic_placeholder(value: str) -> bool:
 
 
 def _header(
-    text: str, low: str, at: int, name: str, row: HeaderRow, final: bool, walk: _Walk
+    text: str,
+    low: str,
+    at: int,
+    name: str,
+    row: HeaderRow,
+    final: bool,
+    walk: _Walk,
+    blank: bool = False,
 ) -> Hit | None:
-    i = _after_name(text, at + len(name))
+    """The value of the header named at *at*. With *blank*, *text* is the view of a
+    JSON-encoded text with every escape written as blanks, read beside the view that
+    writes each escape of a letter as that letter (``charsets.json_views``)."""
+    i = _after_name(text, at + len(name), member=True)
     if i is None:
         return None
     if row.scheme:
@@ -262,6 +303,12 @@ def _header(
     # value runs to the same far end: the shared finder and check read that run once.
     end = walk.tokens(i)
     if end == len(text) and not final:
+        if blank and i == end:
+            # Blanks to the window's end, in the view that writes an escaped letter as
+            # blanks too: the view that writes it as the letter reads the same escapes
+            # there (an escaped blank as blanks, which it holds open alike), so that view
+            # alone holds the value, up to its bound, or finds none.
+            return None
         return _held(i, end, row, "header")
     if not _walk_keep(text, i, end, row, walk):
         return None
@@ -469,16 +516,11 @@ class _Walk:
         """:func:`_after_name` for the cookie path, with the two blank skips bounded by the
         shared ``nonblank`` finder so ``name:`` + a long blank run repeated stays linear."""
         text = self.text
-        i = end
-        if i < len(text) and text[i] in _QUOTES:
-            i += 1
-        i = self.nonblank(i)
+        i = self.nonblank(end + _quote(text, end))
         if i >= len(text) or text[i] not in ":=":
             return None
         i = self.nonblank(i + 1)
-        if i < len(text) and text[i] in _QUOTES:
-            i += 1
-        return i
+        return i + _quote(text, i)
 
     def session(self, i: int, eq: int) -> bool:
         """``session_name(text[i:eq].strip())``. A short name is read whole. A long one goes
@@ -695,7 +737,9 @@ def _tail_from(text: str, start: int) -> str:
         while back > limit and fold_wide(text[back - 1]) in _NAME_CHARS:
             back -= 1
         if back == 0 or fold_wide(text[back - 1]) not in _NAME_CHARS:
-            return text[back:]
+            # A name glued to the letter of a JSON string escape (``\\tCookie``) keeps
+            # that escape whole, so the view still reads the break before the name.
+            return text[_whole_escape_cut(text, back) :]
         before = text[start - 1]
         if before.isascii():
             return ("-" if before == "-" else "_") + text[start:]
@@ -734,22 +778,37 @@ def cookie_look_behind(text: str, keep: int) -> str:
     go, except that while a Cookie header line is still running, the names and
     separators its readings read on from are kept in front of them. A later pair is then
     read from those names as the whole text reads it, without the stream holding the
-    line, so each feed reads only new text."""
+    line, so each feed reads only new text. The line and its names are read as written
+    and again with each JSON string escape written as blanks
+    (:func:`~.charsets.blank_json_escapes`, one index for one), as the whole text reads
+    both, and the names either reading reads on from are kept: a Cookie line after an
+    escaped line break or tab is kept as one after a line break or tab as written, and
+    a line that holds one (``C:\\new``, a JSON line wrapped through escaped line breaks)
+    keeps the name it starts with."""
     n = len(text)
     if n <= keep:
         return text
-    cut = n - keep
-    line_start = max(text.rfind("\n"), text.rfind("\r")) + 1
-    if line_start >= cut:
+    cut = _whole_escape_cut(text, n - keep)
+    raw_start = max(text.rfind("\n"), text.rfind("\r")) + 1
+    view = blank_json_escapes(text) if text.find("\\", raw_start) != -1 else text
+    found: dict[int, tuple[int, int]] = {}
+    for read in (text, view) if view != text else (text,):
+        line_start = max(read.rfind("\n"), read.rfind("\r")) + 1 if read is view else raw_start
+        if line_start < cut:
+            for at, i in _look_behind_names(read, line_start, n, cut):
+                got = found.get(at)
+                found[at] = (max(got[0], i), got[1]) if got else (i, line_start)
+    if not found:
         return _tail_from(text, cut)
-    names = _look_behind_names(text, line_start, n, cut)
-    if not names:
-        return _tail_from(text, cut)
+    names = sorted(found.items())
     # Every kept name but the last closes on a placeholder pair (``_=``), so each
     # reading reads the tail's pairs on from every name it keeps.
-    prefix = "".join(_kept_name(text, at, i, line_start) + "_=" for at, i in names[:-1])
-    at, i = names[-1]
-    prefix += _kept_name(text, at, i, line_start)
+    prefix = "".join(
+        _escape_before(text, view, at) + _kept_name(text, at, i, line_start) + "_="
+        for at, (i, line_start) in names[:-1]
+    )
+    at, (i, line_start) = names[-1]
+    prefix += _escape_before(text, view, at) + _kept_name(text, at, i, line_start)
     # The raw tail stays whole, so every other unit keeps the look-behind it had. A
     # tail that starts inside a pair is read as the value of a placeholder pair (``_=``)
     # up to the next separator, never as a cookie name; a pair a later window can still
@@ -775,6 +834,35 @@ def cookie_look_behind(text: str, keep: int) -> str:
     return prefix + _tail_from(text, start)
 
 
+def _whole_escape_cut(text: str, cut: int) -> int:
+    """*cut* moved back to the start of the run of backslashes it falls in or right
+    after, or of the JSON string escape (``\\u000a``) it falls inside: the tail then
+    holds each escape whole, its run counted as the whole text counts it
+    (:data:`~.charsets._BACKSLASHES_MAX`, so at most that many more characters)."""
+    b = _escape_around(text, cut)[0]
+    return run_start(text, b + 1 if b < cut else cut, "\\", _BACKSLASHES_MAX + 1)
+
+
+def _escape_before(text: str, view: str, at: int) -> str:
+    """The JSON string escape that ends right before the name at *at*, as written, when
+    *view* (:func:`~.charsets.blank_json_escapes`) writes it as a blank or line break:
+    kept in front of the name, each reading of the next window finds that name where
+    the whole text does (glued to the escape's letter as written, at a line start or
+    after a blank in *view*)."""
+    if not at or view[at - 1] == text[at - 1]:
+        return ""
+    b = text.rfind("\\", max(0, at - 6), at)
+    return text[b:at] if b != -1 else ""
+
+
+def _gap_tail(quote: int) -> str:
+    """The tail of a Cookie line masked past the separator-gap bound, after a name whose
+    quote is *quote* characters long (:func:`_quote`): an escaped quote (2) is a JSON
+    string's, whose line also ends at an escaped line break or at the string's end
+    (:data:`~.model.TAIL_JSON_LINE`), so the drop keeps the JSON decodable."""
+    return TAIL_JSON_LINE if quote == 2 else TAIL_LINE
+
+
 def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _Walk) -> list[Hit]:
     i = walk.after_name(at + len(name))
     if i is None:
@@ -782,7 +870,8 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
         # decides whether the line is a Cookie header, so the name is held, bounded by
         # :func:`_separator_max`; past it the rest of the line is masked (fail closed).
         end = at + len(name)
-        k = end + 1 if end < len(text) and text[end] in _QUOTES else end
+        k = end + _quote(text, end)
+        tail = _gap_tail(k - end)
         if final:
             return []
         n = len(text)
@@ -796,7 +885,7 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
             # held: its masked rest would start after those runs.
             if end == n or walk.raw_gap(end, n) <= _separator_max():
                 raise _Open
-            return [Hit(end, n, row.id, row.tier, "cookie", "known_key", tail=TAIL_LINE)]
+            return [Hit(end, n, row.id, row.tier, "cookie", "known_key", tail=tail)]
         if (
             j > walk.nonblank(k)
             and text[j] in ":="
@@ -807,12 +896,13 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
             # held from the name up to ``_HOLD_MAX``, then masked from its end.
             if n - at <= _HOLD_MAX:
                 raise _Open
-            return [Hit(end, n, row.id, row.tier, "cookie", "known_key", tail=TAIL_LINE)]
+            return [Hit(end, n, row.id, row.tier, "cookie", "known_key", tail=tail)]
         return []
     n = len(text)
     line_end = walk.breaks(i)
     end = at + len(name)
-    k = end + 1 if end < n and text[end] in _QUOTES else end
+    k = end + _quote(text, end)
+    tail = _gap_tail(k - end)
     if not final and line_end == n and walk.raw_gap(end, walk.nonblank(k)) > _separator_max():
         # The separator arrived past the bound while the line is still open: the
         # look-behind could not carry the name to the line's later pairs, so the line
@@ -820,7 +910,7 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
         # is masked from the name's end (fail closed).
         if n - at <= _HOLD_MAX:
             raise _Open
-        return [Hit(end, n, row.id, row.tier, "cookie", "known_key", tail=TAIL_LINE)]
+        return [Hit(end, n, row.id, row.tier, "cookie", "known_key", tail=tail)]
     hits: list[Hit] = []
     first_only = name == "set-cookie"
     seen: list[int] = []
@@ -890,12 +980,14 @@ def _curl_user(text: str, at: int, row: HeaderRow, final: bool, walk: _Walk) -> 
         i = _skip(text, flag_end, _BLANKS)
         if i == flag_end:
             return None
-    quote = text[i] if i < len(text) and text[i] in _QUOTES else ""
-    if quote:
-        i += 1
+    q = _quote(text, i)
+    quote = text[i + q - 1] if q else ""
+    i += q
     # Stops: the closing quote or a line break, else a blank or a quote. On ``-u=-u=…``
     # every anchor's value runs to the same far stop, so the shared finders read it once.
     end = (walk.quoted[quote] if quote else walk.word_stops)(i)
+    if q == 2:
+        end = _close(text, end)
     colon = walk.colons(i)
     if end == len(text) and not final:
         start = colon + 1 if colon < end else i
@@ -924,7 +1016,8 @@ def _word_value(text: str, i: int, row: HeaderRow, final: bool, detector: str) -
         if not final:
             raise _Open
         return None
-    if text[i] not in _QUOTES:
+    q = _quote(text, i)
+    if not q:
         end = _value(text, i, _WORD_STOPS)
         found = _word_hit(text, i, end, row, final, detector)
         if found is not None and (kept := _escape_end(text, i, end)) != end:
@@ -934,8 +1027,9 @@ def _word_value(text: str, i: int, row: HeaderRow, final: bool, detector: str) -
     # (``"ab＂cd"``), then, if that value is not kept, at the first quote it folds to.
     written = _WRITTEN.get()
     sources = (written[1], text) if written is not None and written[0] is text else (text,)
+    i += q - 1
     for end in dict.fromkeys(_value(s, i + 1, frozenset(s[i] + "\r\n")) for s in sources):
-        found = _word_hit(text, i + 1, end, row, final, detector)
+        found = _word_hit(text, i + 1, _close(text, end) if q == 2 else end, row, final, detector)
         if found is not None:
             return found
     return None
@@ -1047,6 +1141,20 @@ _WALKED = frozenset({"header", "cookie", "curl_user"})
 def detect_headers(
     text: str, rows: tuple[HeaderRow, ...], final: bool, low: str
 ) -> tuple[list[Hit], list[int]]:
+    return _detect(text, rows, final, low, True)
+
+
+def _detect(
+    text: str,
+    rows: tuple[HeaderRow, ...],
+    final: bool,
+    low: str,
+    views: bool,
+    blank: bool = False,
+) -> tuple[list[Hit], list[int]]:
+    """:func:`detect_headers`; with *views* False, without the JSON-escape read, which
+    reads a view of *text* with *views* False, so no view's own views are read. *blank*
+    is :func:`_header`'s."""
     hits: list[Hit] = []
     opens: list[int] = []
     for row in rows:
@@ -1073,7 +1181,7 @@ def detect_headers(
                             hits += _cookies(text, at, name, row, final, walk)
                         else:
                             found = (
-                                _header(text, low, at, name, row, final, walk)
+                                _header(text, low, at, name, row, final, walk, blank)
                                 if row.reader == "header"
                                 else _curl_user(text, at, row, final, walk)
                             )
@@ -1086,6 +1194,47 @@ def detect_headers(
                 except _Open:
                     opens.append(at)
                 at = low.find(name, at + 1)
+    plain = json_views(text, final) if views else []
+    lined = [json_string_lines(text, view) for view in plain]
+    starts: list[set[int]] = []
+
+    def mid_line() -> set[int]:
+        # Where the decoded text of the last view, each closing quote kept as written,
+        # starts a hit (charsets.outside_string_ends): read once, when first asked.
+        if not starts:
+            starts.append(set())
+            dec, back = json_decoded(text, plain[-1])
+            if back is not None:
+                again = _read_again(text, dec, rows, final, False, back)
+                starts[0].update(back(hit.start) for hit in again[0])
+        return starts[0]
+
+    decoded, to_text = json_decoded(text, lined[-1]) if lined else ("", None)
+    judged = _read_again(text, decoded, rows, final, False, to_text) if to_text else ([], [])
+    for n, lines in enumerate(lined):
+        # A JSON-encoded text is read again as the text it holds, one index for one
+        # (``charsets.json_views``): a name after an escaped line break starts its
+        # line, and a value ends at an escaped blank. That read only adds hits and
+        # holds, none inside an escape, a line that starts at an escaped line break
+        # ends at the end of its JSON string (``charsets.json_string_lines``), a value
+        # it decides is judged as its decoded text is (``charsets.decoded_reading``),
+        # one that text still holds open holds the stream (``charsets.decoded_opens``),
+        # and a value it holds drops its line only up to the first escaped line break,
+        # line break or end of its JSON string (``TAIL_JSON_LINE``).
+        again = _read_again(text, lines, rows, final, False, blank=n < len(lined) - 1)
+        if to_text is not None:
+            again = decoded_reading(again, judged, to_text)
+        again = outside_string_ends(text, len(lines), again[0], mid_line), again[1]
+        more, more_opens = outside_json_escapes(text, *again, final=final)
+        seen = {(hit.start, hit.end) for hit in hits}
+        hits += [
+            replace(hit, tail=TAIL_JSON_LINE) if hit.tail == TAIL_LINE else hit
+            for hit in more
+            if (hit.start, hit.end) not in seen
+        ]
+        opens += more_opens
+    if to_text is not None:
+        opens += decoded_opens(text, hits, judged[1], to_text)
     if text.isascii() or (wide := fold_wide(text)) == text:
         return hits, opens
     # A header, cookie or command line written in full-width forms
@@ -1093,15 +1242,34 @@ def detect_headers(
     # through the fold, one index for one, as ``known_key`` reads a full-width label.
     # That read only adds hits and holds. ``curl -u`` is read as written only.
     rows = tuple(row for row in rows if row.reader != "curl_user")
-    # The fold keeps every index, so a stream's view-to-raw mapping of *text* holds for it.
-    raw = RAW_OFFSETS.get()
-    token = RAW_OFFSETS.set((wide, raw[1])) if raw is not None and raw[0] == text else None
     written = _WRITTEN.set((wide, text))
     try:
-        more, more_opens = detect_headers(wide, rows, final, ascii_lower(wide))
+        more, more_opens = _read_again(text, wide, rows, final, views, blank=blank)
     finally:
         _WRITTEN.reset(written)
-        if token is not None:
-            RAW_OFFSETS.reset(token)
     seen = {(hit.start, hit.end) for hit in hits}
     return hits + [hit for hit in more if (hit.start, hit.end) not in seen], opens + more_opens
+
+
+def _read_again(
+    text: str,
+    view: str,
+    rows: tuple[HeaderRow, ...],
+    final: bool,
+    views: bool,
+    to_text: Callable[[int], int] | None = None,
+    blank: bool = False,
+) -> tuple[list[Hit], list[int]]:
+    """:func:`_detect` on *view*, a copy of *text* that keeps every index (or whose
+    indexes *to_text* maps back into *text*), so a stream's view-to-raw mapping of
+    *text* holds for it. *blank* is :func:`_header`'s."""
+    raw = RAW_OFFSETS.get()
+    token = None
+    if raw is not None and raw[0] == text:
+        to_raw = raw[1]
+        token = RAW_OFFSETS.set((view, to_raw if to_text is None else lambda i: to_raw(to_text(i))))
+    try:
+        return _detect(view, rows, final, ascii_lower(view), views, blank)
+    finally:
+        if token is not None:
+            RAW_OFFSETS.reset(token)

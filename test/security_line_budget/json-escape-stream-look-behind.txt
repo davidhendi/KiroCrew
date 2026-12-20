@@ -1,0 +1,2 @@
++2
+The live stream's drops of a held base64 run pass the stream's look-behind to the shared drop (text_redaction.py), so the drop reads a JSON string escape there as the whole text reads it; one call is wrapped to fit the line length.

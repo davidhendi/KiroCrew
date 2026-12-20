@@ -47,7 +47,14 @@ from .charsets import (
     ascii_lower,
     breaks_word,
     cached,
+    decoded_opens,
+    decoded_reading,
     fold_wide,
+    json_decoded,
+    json_string_lines,
+    json_views,
+    outside_json_escapes,
+    outside_string_ends,
     run_end,
     run_start,
 )
@@ -639,7 +646,52 @@ def detect_known_keys(
     written, which resolve keeps or drops alike, so the merge drops no character either
     pass reads. Resolve masks overlapping hits as their union, so a text the first pass
     masks is masked at least as far. The open units of both passes hold the stream.
+
+    A text that holds a JSON string escape is read again, both passes, through each
+    view of :func:`.charsets.json_views`, one index for one, with its values read there
+    too: a key after an escaped line break is at a line start, and an unquoted value ends
+    at an escaped blank or line break; a line read on from an escape ends at the quote
+    that closes its JSON string (:func:`.charsets.json_string_lines`), so a quoted value
+    there never closes on a quote in the text after that string. A value that read
+    decides, in either view, is judged as its decoded text is
+    (:func:`.charsets.decoded_reading`), so an escape is one character of it, and a
+    value that decoded text still holds open holds the stream
+    (:func:`.charsets.decoded_opens`). That read only adds, merged the same way, and no
+    hit of it splits an escape (:func:`.charsets.outside_json_escapes`).
     """
+    hits, opens = _detect(text, rows, final, low)
+    plain = json_views(text, final)
+    views = [json_string_lines(text, view) for view in plain]
+    starts: list[set[int]] = []
+
+    def mid_line() -> set[int]:
+        # Where the decoded text of the last view, each closing quote kept as written,
+        # starts a hit (charsets.outside_string_ends): read once, when first asked.
+        if not starts:
+            starts.append(set())
+            dec, back = json_decoded(text, plain[-1])
+            if back is not None:
+                starts[0].update(back(hit.start) for hit in _detect(dec, rows, final)[0])
+        return starts[0]
+
+    decoded, to_text = json_decoded(text, views[-1]) if views else ("", None)
+    judged = _detect(decoded, rows, final) if to_text is not None else ([], [])
+    for lines in views:
+        found = _detect(lines, rows, final)
+        if to_text is not None:
+            found = decoded_reading(found, judged, to_text)
+        found = outside_string_ends(text, len(lines), found[0], mid_line), found[1]
+        more, more_opens = outside_json_escapes(text, *found, final=final)
+        hits, opens = hits + _added(hits, more), opens + more_opens
+    if to_text is not None:
+        opens += decoded_opens(text, hits, judged[1], to_text)
+    return hits, opens
+
+
+def _detect(
+    text: str, rows: tuple[KnownKeyRow, ...], final: bool, low: str | None = None
+) -> tuple[list[Hit], list[int]]:
+    """:func:`detect_known_keys` before the JSON-escape read."""
     if not rows:
         return [], []
     if low is None:
@@ -659,19 +711,24 @@ def detect_known_keys(
     if not _names_a_key(wide_low, rows):
         return hits, opens
     more, more_opens, _ = _scan(_Reader(wide, final, text), wide_low, rows)
-    # Hits as written by start, with the largest end so far: a CJK hit lies inside one
-    # of them exactly when some hit starting at or before it reaches its end.
+    return hits + _added(hits, [hit for _, hit in more]), opens + more_opens
+
+
+def _added(hits: list[Hit], more: list[Hit]) -> list[Hit]:
+    """The hits of *more* that lie inside no hit of *hits*."""
+    # Hits by start, with the largest end so far: a hit lies inside one of them exactly
+    # when some hit starting at or before it reaches its end.
     by_start = sorted(hits, key=lambda h: h.start)
     begins = [h.start for h in by_start]
     reach: list[int] = []
     for h in by_start:
         reach.append(max(reach[-1], h.end) if reach else h.end)
     added: list[Hit] = []
-    for _, hit in more:
+    for hit in more:
         i = bisect_right(begins, hit.start) - 1
         if i < 0 or reach[i] < hit.end:
             added.append(hit)
-    return hits + added, opens + more_opens
+    return added
 
 
 def _names_a_key(low: str, rows: tuple[KnownKeyRow, ...]) -> bool:

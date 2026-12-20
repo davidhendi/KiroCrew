@@ -13,6 +13,7 @@ from .charsets import (
     WORD_DASH_SET,
     StopScanner,
     ascii_lower,
+    blank_json_escapes,
     cached,
     first_of,
     run_start,
@@ -136,8 +137,23 @@ def detect_object_names(
     No letter or digit may touch the run on either side. The text is encoded as
     Latin-1 with every other character written as ``?`` (one byte per character, so
     indexes match) and mapped through the plan's byte table, which turns each run of
-    the (ASCII) alphabet into a run of ``h`` found with ``bytes.find``.
+    the (ASCII) alphabet into a run of ``h`` found with ``bytes.find``. A text that holds
+    a JSON string escape is read again with each escape written as blanks, one index for
+    one (``charsets.blank_json_escapes``), so a name right after an escape's letter
+    (``\\n9fceb...``) is a whole token as it is after a blank; that read only adds names.
     """
+    hits, opens = _object_names(text, plan, final)
+    view = blank_json_escapes(text)
+    if view is not text:
+        more, more_opens = _object_names(view, plan, final)
+        seen = {(hit.start, hit.end) for hit in hits}
+        hits += [hit for hit in more if (hit.start, hit.end) not in seen]
+        opens += [at for at in more_opens if at not in opens]
+    return hits, opens
+
+
+def _object_names(text: str, plan: ObjectNamePlan, final: bool) -> tuple[list[Hit], list[int]]:
+    """:func:`detect_object_names` of one reading of the text."""
     row, lo, hi, table, unit = plan
     n = len(text)
     if n < lo and final:

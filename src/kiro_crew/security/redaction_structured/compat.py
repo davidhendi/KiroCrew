@@ -238,6 +238,7 @@ class _Read:
 
 
 def _read(text: str, final: bool = True) -> _Read:
+    from kiro_crew.security.redaction_structured.charsets import window_hits
     from kiro_crew.security.redaction_structured.engine import resolve, scan
 
     look = _LOOK_BEHIND.get()
@@ -247,7 +248,7 @@ def _read(text: str, final: bool = True) -> _Read:
     base = len(context)
     window = context + text + ahead
     result = scan(window, final=final, origin=base, armour_from=max(0, base + armour_from))
-    hits = [h for h in result.hits if h.start >= base]
+    hits = window_hits(result.hits, window, base)
     return _Read(
         window,
         hits,
@@ -599,7 +600,7 @@ def stream_read(
             return _joined_stream_read(context, buf, boundary, armour_from, kept)
     try:
         _load()
-        from kiro_crew.security.redaction_structured.model import IDENTIFIER, SECRET, TAIL_LINE
+        from kiro_crew.security.redaction_structured.model import IDENTIFIER, LINE_TAILS, SECRET
         from kiro_crew.security.redaction_structured.stream import (
             TAIL,
             open_after_runs,
@@ -651,7 +652,7 @@ def stream_read(
             tag=_tag(tail_hit.rule_id),
             armour_blocks=blocks,
             secrets=secrets,
-            held=tail == TAIL_LINE,
+            held=tail in LINE_TAILS,
             seen=seen,
         )
     cut = n if boundary else _tail_cut(buf, base, n - TAIL)
@@ -905,10 +906,11 @@ def _longest_block() -> int:
     )
 
 
-def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
+def discard_run(tail: str, pad: int, buf: str, behind: str = "") -> tuple[int, int, bool]:
     """``(dropped, pad, done)`` for a dropped unit's continuation in ``buf``.
 
-    The structured stream drops with :func:`.stream.discard`; a hex overflow drops
+    The structured stream drops with :func:`.stream.discard` (*behind*, the text
+    dropped before ``buf``, is its look-behind); a hex overflow drops
     only hex digits and no padding, and a folded run drops characters that NFKC maps
     onto token characters. A run
     reads on through default-ignorable characters and control codes, as the credential
@@ -926,7 +928,7 @@ def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
         if tail == encoded.TAIL_HEXRUN:
             return encoded.discard_hex(text)
         if tail != _TAIL_NFKC:
-            return structured_discard(tail, pad, text)
+            return structured_discard(tail, pad, text, behind + buf[: len(buf) - len(text)])
         end = 0
         while end < len(text) and _is_token_char(text[end]):
             end += 1
@@ -958,12 +960,12 @@ def line_drop_tail(tail: str, seen: str, buf: str) -> tuple[str, str]:
     """``(tail, seen)`` for the next :func:`discard_run` over ``buf``: a line drop
     takes the rest of the text once the line it drops names a private-key block
     (:func:`.stream.line_tail`, which *seen* belongs to); any other tail stays."""
-    from kiro_crew.security.redaction_structured.model import TAIL_LINE
+    from kiro_crew.security.redaction_structured.model import LINE_TAILS
     from kiro_crew.security.redaction_structured.stream import discard, line_tail
 
-    if tail != TAIL_LINE:
+    if tail not in LINE_TAILS:
         return tail, seen
-    return line_tail(seen, buf[: discard(tail, 0, buf)[0]])
+    return line_tail(tail, seen, buf[: discard(tail, 0, buf)[0]])
 
 
 def stream_left(

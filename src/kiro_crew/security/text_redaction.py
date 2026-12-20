@@ -423,7 +423,7 @@ class StreamRedactor:
             self._engine_tail, self._engine_seen, self._buf
         )
         dropped, self._engine_pad, done = seam.discard_run(
-            self._engine_tail, self._engine_pad, self._buf
+            self._engine_tail, self._engine_pad, self._buf, self._ctx
         )
         self._left(self._buf[:dropped], self._engine_tail)
         self._buf = self._buf[dropped:]
@@ -600,7 +600,9 @@ class StreamRedactor:
         if engine is not None and engine.tail and not anchored_value:
             commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
             # What follows the dropped run stays buffered, as in the drop's continuation.
-            dropped, _, done = _submodule(_SEAM).discard_run(engine.tail, 0, raw)
+            dropped, _, done = _submodule(_SEAM).discard_run(
+                engine.tail, 0, raw, self._ctx + commit
+            )
             raw, self._buf = raw[:dropped], raw[dropped:]
             out = self._redact_window(commit, raw) if commit else ""
             self._left(raw, engine.tail)
