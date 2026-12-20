@@ -28,8 +28,9 @@ The input the key sits in decides how the value is read:
 The value gate then decides: ``aws_secret_40`` takes a run of exactly 40
 AWS-secret-alphabet characters ending the value; ``b64_run`` takes a base64 run of at
 least 100 characters (padding included); ``secret_literal`` takes a written value (the
-text inside its quotes, or an unquoted word) of 6 to 512 characters that is not a
-placeholder, does not read as code and does not read as words (:func:`_literal_gate`).
+text inside its quotes, a quote a quoting rule escapes included (:func:`_escaped_closes`), or
+an unquoted word) of 6 to 512 characters that is not a placeholder, does not read as code
+and does not read as words (:func:`_literal_gate`).
 Only that run is replaced.
 """
 
@@ -125,6 +126,11 @@ _INI = "ini"
 _INLINE = "inline"
 # The same, glued after a ``:`` (``WARNING:root:api_key=...``).
 _AFTER_COLON = "after_colon"
+# A JSON / dict member's value (``"key": value``), where a backslash escapes a double quote.
+_JSON = "json"
+# A ``KEY=value`` or double-quoted ``KEY = "..."`` line a shell or a dotenv file reads
+# (:func:`_shell_line`); a ``literal`` or ``ini`` one otherwise.
+_SHELL = "shell"
 # Where an unquoted value ends, by context (:func:`_literal_gate`).
 _UNQUOTED_STOPS = {_INLINE: _INLINE_STOPS, _AFTER_COLON: _COLON_STOPS}
 
@@ -262,7 +268,7 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
         return True
     if normalise(value) == normalise(key):
         return True
-    if context == _LITERAL or key.isupper() or key.startswith("-"):
+    if context in (_LITERAL, _SHELL) or key.isupper() or key.startswith("-"):
         return False
     if context in (_YAML, _INI, _INLINE, _AFTER_COLON) and not _DIGIT_SET.isdisjoint(value):
         return False
@@ -277,6 +283,141 @@ def _closes(rd: _Reader, e: int, closer: str) -> bool:
     written, the rest of it read as the key was (through the fold in the CJK pass)."""
     rest = rd.at if closer.startswith("</") else rd.raw
     return rd.raw(e) == closer[0] and all(rest(e + k) == ch for k, ch in enumerate(closer[1:], 1))
+
+
+def _doubled_quote(rd: _Reader, e: int, closer: str) -> bool:
+    """Whether the ``'`` that closes a single-quoted value at *e* is written twice (``''``):
+    one quote inside it in YAML and PowerShell, two joined strings in Python and a shell."""
+    return closer == "'" and _closes(rd, e + 1, closer)
+
+
+def _reading_end(rd: _Reader, vs: int, e: int, closer: str, rule: str) -> int | None:
+    """Where a quoted value from *vs*, its first *closer* at *e*, closes under one quoting
+    *rule*; None when that is at *e*, or no such closer comes before the line end or
+    :data:`LITERAL_MAX`. In ``"..."`` a quote after an odd run of backslashes is escaped,
+    and in ``\\"...\\"`` (inside a JSON-encoded string) one after a run of 3 mod 4, an inner
+    escaped quote encoded once more. In ``'...'`` a doubled ``''`` stays inside the value
+    (:func:`_doubled_quote`); under ``json`` (a JSON / dict member: Python, JS) a quote
+    after an odd run of backslashes is escaped first, and under ``shell`` a backslash is
+    literal and the splice ``'\\''`` joins two strings too."""
+    k = e
+    while k - vs <= LITERAL_MAX and rd.raw(k) not in ("", "\n", "\r"):
+        if not _closes(rd, k, closer):
+            k += 1
+            continue
+        if closer != "'" or rule == _JSON:
+            # The backslash run before the quote: the closer's own backslash included.
+            top = k if closer == '\\"' else k - 1
+            b = top
+            while b >= vs and rd.raw(b) == "\\":
+                b -= 1
+            if (top - b) % 4 == 3 if closer == '\\"' else (top - b) % 2 == 1:
+                k += 1
+                continue
+        if _doubled_quote(rd, k, closer):
+            k += 2
+        elif rule == _SHELL and rd.raw(k + 1) == "\\" and rd.raw(k + 2) == "'" == rd.raw(k + 3):
+            k += 4
+        else:
+            return k if k != e else None
+    return None
+
+
+def _escaped_closes(rd: _Reader, vs: int, e: int, closer: str, context: str) -> list[int]:
+    """Where a quoted value from *vs* may close past its first *closer* at *e*, furthest
+    first: the close each quoting rule gives (:func:`_reading_end`), all of them read in
+    each of three contexts (*context*), a JSON / dict member (``json``, also after a quoted
+    YAML key), a line-start ``key:`` line (``yaml``) and a line-start shell or dotenv
+    assignment (``shell``). The ``json`` and ``shell`` rules read ``'...'`` differently;
+    YAML's (``''`` one quote, a backslash literal) closes before the shell one only at a
+    ``'`` that ``\\''`` follows, which ends no value (:func:`_ends_value`). Empty in any
+    other context, and for ``\\"...\\"`` outside a member."""
+    if context not in (_JSON, _YAML, _SHELL) or (closer == '\\"' and context != _JSON):
+        return []
+    rules = (_JSON, _SHELL) if closer == "'" else (_JSON,)
+    ends = {_reading_end(rd, vs, e, closer, rule) for rule in rules}
+    return sorted((k for k in ends if k is not None), reverse=True)
+
+
+# A separator that may follow the quote a value is read on to (:func:`_ends_value`).
+_CLOSE_SEPARATORS = frozenset(",;&|)]}")
+# On a shell line, those and a redirection.
+_SHELL_FOLLOWERS = _CLOSE_SEPARATORS | frozenset("<>")
+# A redirection's operator and the blanks before its target (``>> out.log``, ``>&2``).
+_REDIRECT_LEAD = frozenset("<>&| \t")
+
+
+def _ends_value(rd: _Reader, k: int, closer: str, context: str) -> bool:
+    """Whether the text from *k*, just after the quote a value is read on to, ends that
+    value as its syntax does: up to :data:`LEAD_MAX` blanks, then the text's or the line's
+    end (after ``\\"`` also an encoded ``\\n``, ``\\r`` or ``\\t``), or a ``#`` comment
+    after a blank. Off a shell line one of :data:`_CLOSE_SEPARATORS` ends it too, but not
+    a ``key:`` line's ``'...'``, as in YAML; on a shell line a blank or one of
+    :data:`_SHELL_FOLLOWERS` ends it when the rest of the text from there closes every
+    quote it opens (:func:`_closes_its_quotes`), a ``<`` or ``>`` right after the quote
+    unless the line or the text ends within :data:`LEAD_MAX` characters of it with only
+    blanks and ``< > & |`` before that (``>out.log`` and ``>&2`` do not). Otherwise
+    (``a="b"``) the value is read to its first quote instead."""
+    j = k
+    while rd.raw(j) in (" ", "\t") and j - k < LEAD_MAX:
+        j += 1
+    ch = rd.raw(j)
+    if ch in ("", "\r", "\n") or (j > k and ch == "#"):
+        return True
+    if closer == '\\"' and ch == "\\" and rd.raw(j + 1) in ("n", "r", "t"):
+        return True
+    if context == _SHELL:
+        if j == k and ch in ("<", ">"):
+            t = j
+            while rd.raw(t) in _REDIRECT_LEAD and t - j < LEAD_MAX:
+                t += 1
+            if rd.raw(t) in ("", "\n", "\r"):
+                return False
+        return (j > k or ch in _SHELL_FOLLOWERS) and _closes_its_quotes(rd, k, j)
+    return ch in _CLOSE_SEPARATORS and not (closer == "'" and context == _YAML)
+
+
+def _closes_its_quotes(rd: _Reader, k: int, j: int) -> bool:
+    """Whether the shell text from *j*, read as shell words, closes every quote it opens
+    before a line's end outside them, the text's end or a ``#`` comment after a blank, or
+    runs on past :data:`LITERAL_MAX` of *k*; a string opened after a blank or ``=``, or
+    inside a blank-separated word led by ``-`` (``-c'...``), runs on to the next line; and
+    only a string still open at that bound that ran across a line's end itself does not
+    close. Outside single quotes a ``\\`` takes the next character on its line, and a
+    ``'`` or ``"`` opens a string the next same quote closes."""
+    quote, crossed, spans, word = "", False, False, j
+    while j - k <= LITERAL_MAX:
+        ch = rd.raw(j)
+        if ch == "" or (ch in ("\n", "\r") and not (quote and spans)):
+            return not quote
+        if ch in ("\n", "\r"):
+            crossed = True
+        elif ch == "\\" and quote != "'" and rd.raw(j + 1) not in ("", "\n", "\r"):
+            j += 1
+        elif ch in _QUOTES and quote in ("", ch):
+            spans = not quote and (rd.raw(j - 1) in (" ", "\t", "=") or rd.raw(word) == "-")
+            quote = "" if quote else ch
+            crossed = False
+        elif ch == "#" and not quote and rd.raw(j - 1) in _BLANKS:
+            return True
+        elif ch in _BLANKS and not quote:
+            word = j + 1
+        j += 1
+    return not crossed
+
+
+_JOINS = frozenset("+&|;.,<>()~{}")
+
+
+def _joins_strings(piece: str, spaced: bool = False) -> bool:
+    """Whether *piece*, between two quotes, is code that joins strings or a command line
+    rather than part of a value (``" + pw + "``, ``\\"+pw+\\"``, ``" & echo "``): inside
+    any double quotes of the code's own around it, both of its ends are a blank or one of
+    ``+ & | ; . , < > ( ) ~ { }``, or with *spaced* both are blanks (``" + pw + "``)."""
+    core = piece.strip('"')
+    return bool(core) and all(
+        c.isspace() or (c in _JOINS and not spaced) for c in (core[0], core[-1])
+    )
 
 
 def _literal_gate(
@@ -296,6 +437,17 @@ def _literal_gate(
         value = text[vs:e]
         if value.startswith(("$(", "`")):
             return None
+        # The value read to the furthest close a quoting rule gives that ends the value as
+        # its syntax does and reads as one written value the gate takes, else to the next
+        # furthest; otherwise to its first quote.
+        for later in _escaped_closes(rd, vs, e, closer, context):
+            if _ends_value(rd, later + len(closer), closer, context) and _reads_on(
+                text[vs:later].split(closer[-1]), context == _SHELL, closer == "'"
+            ):
+                found = _literal_value(rd, vs, later, closer)
+                if found is not None:
+                    return found
+        return _literal_value(rd, vs, e, closer)
     else:
         e = vs
         stops = _UNQUOTED_STOPS.get(context, _LITERAL_STOPS)
@@ -311,8 +463,15 @@ def _literal_gate(
         value = text[vs:e]
         if not value or _reads_as_code(value, key, context):
             return None
-    if not LITERAL_MIN <= len(value) <= LITERAL_MAX or is_placeholder(value):
-        return None
+    return _literal_value(rd, vs, e, closer)
+
+
+def _written(value: str, words: bool = True) -> bool:
+    """Whether the gate reads *value* as a written credential: not a placeholder, an
+    elided example, a key block's armour line, words (when *words*) or an AWS credential
+    scope."""
+    if is_placeholder(value):
+        return False
     # An elided example (``sk-...``) is read as documentation. A token cut by a log's own
     # ellipsis is still a credential and is masked.
     # Only an empty head or a known vendor stub is exempt. Any other elided value
@@ -323,13 +482,69 @@ def _literal_gate(
         if head.endswith(tuple(_ELIDED_STUB_SEPARATORS)):
             head = head[:-1]
         if not head or ascii_lower(head) in _ELIDED_VENDOR_PREFIXES:
-            return None
+            return False
+    if value.startswith(_ARMOUR_HEAD) or (words and reads_as_example_words(value)):
+        return False
+    return not ascii_lower(value).replace("_", "").endswith(_SCOPE_TAILS)
+
+
+def _reads_on(raw: list[str], shell: bool, single: bool) -> bool:
+    """Whether a value read past an escaped quote, in *raw* pieces between its quotes,
+    reads as one written value. Every piece of 4 characters or more reads as written
+    (:func:`_written_piece`), read for words too unless a double quote joins two pieces
+    between a letter or digit on each side (``ab\\"cd ef``), as prose never writes it; an
+    apostrophe between single quotes (*single*) does (``'it'\\''s a secret'``). A value
+    with no piece of :data:`LITERAL_MIN` is a template, not a secret, when it is wrapped
+    in escaped quotes (``\\"%-10s\\"``, its first and last piece empty), holds a piece in
+    double quotes of its own (``x'\\''"#{pw}"'\\''y``) or a piece led by ``$`` or a
+    backtick (``$PW'\\''$X``); any other value is measured whole by
+    :func:`_literal_value`. A wrapped value, or one holding a double-quoted piece, is code
+    when a piece joins strings (:func:`_joins_strings`); on a shell line (*shell*) so is
+    any other value whose piece has blanks at both ends (``\\" + b + \\"``)."""
+    pieces = [p.strip("\\") for p in raw]
+    wrapped = not (pieces[0] or pieces[-1]) or any(
+        len(p) > 1 and p[0] == p[-1] == '"' for p in pieces
+    )
+    if (wrapped or shell) and any(_joins_strings(p, spaced=not wrapped) for p in pieces):
+        return False
+    cores = [_core(p) for p in pieces]
+    words = single or not any(
+        a[-1:].isalnum() and b[:1].isalnum() for a, b in zip(pieces, pieces[1:])
+    )
+    if not all(_written_piece(p, words) for p, c in zip(pieces, cores) if len(c) >= 4):
+        return False
+    return any(len(c) >= LITERAL_MIN for c in cores) or not (
+        wrapped or any(c.startswith(("$", "`")) for c in cores)
+    )
+
+
+def _core(piece: str) -> str:
+    """*piece* without its blanks and any double quotes around it: what is judged and
+    measured of it."""
+    return piece.strip().strip('"')
+
+
+def _written_piece(piece: str, words: bool) -> bool:
+    """Whether a piece between the quotes of a value read past an escaped quote reads as
+    written: not a placeholder, words when *words* (:func:`_written`) or a command
+    substitution, also inside double quotes (``'\\''"${PW}"'\\''``), and not an earlier
+    mask."""
+    core = _core(piece)
+    return (
+        _written(core, words)
+        and not core.startswith(("$(", "`"))
+        and not any(tag in piece for tag in PLAN_TAGS)
+    )
+
+
+def _literal_value(rd: _Reader, vs: int, e: int, closer: str) -> tuple[int, int, str] | None:
+    """The value gate on ``text[vs:e]``, a value read to *e*."""
+    text, n = rd.orig, rd.n
+    value = text[vs:e]
+    if not LITERAL_MIN <= len(value) <= LITERAL_MAX or not _written(value):
+        return None
     if any(text.startswith(tag, vs) for tag in PLAN_TAGS):
         return None  # already replaced, byte for byte: redaction is a fixed point
-    if value.startswith(_ARMOUR_HEAD) or reads_as_example_words(value):
-        return None
-    if ascii_lower(value).replace("_", "").endswith(_SCOPE_TAILS):
-        return None
     if not closer and e < n and text[e] in _QUOTES and (len(value) - len(value.rstrip("\\"))) % 2:
         # The last backslash escapes the quote that closes a JSON string around the
         # value (``\"password=...\"``): it stays, so the text still parses.
@@ -389,11 +604,11 @@ def _value_after_sep(
     ch = rd.at(j)
     # The value closes on its opening quote as written (``"`` on ``"``, ``＂`` on ``＂``).
     if ch and ch in _QUOTES:
-        return _gate(rd, j + 1, gate, rd.raw(j) if gate in _QUOTED_GATES else "", key)
+        return _gate(rd, j + 1, gate, rd.raw(j) if gate in _QUOTED_GATES else "", key, context)
     if ch == "\\" and rd.at(j + 1) == '"':
         # An escaped quote closes the value too: the escape stays with it.
         closer = rd.raw(j) + rd.raw(j + 1)
-        return _gate(rd, j + 2, gate, closer if gate in _QUOTED_GATES else "", key)
+        return _gate(rd, j + 2, gate, closer if gate in _QUOTED_GATES else "", key, context)
     return _gate(rd, j, gate, "", key, context)
 
 
@@ -411,6 +626,24 @@ def _line_lead_ok(text: str, ks: int) -> bool:
         return True
     # A unified-diff line marker (``+``, ``-`` or one space) before the usual lead.
     return lead[:1] in _DIFF_MARKS and _lead_core(lead[1:]) in _LEAD_WORDS
+
+
+def _shell_line(text: str, ks: int) -> bool:
+    """Whether the line-start key at *ks* opens a shell or dotenv assignment: the key
+    starts the line, or ``export`` or ``declare`` alone leads it, after an optional
+    unified-diff marker or a shell trace's ``+ ``, and the line before does not end in
+    cmd.exe's ``^``, which continues a command onto this line. Not after cmd.exe's
+    ``set``/``setx``, YAML's ``- ``, Markdown's ``*`` or a bare indent (an XML attribute on
+    its own line). Called after :func:`_line_lead_ok`, so the line starts within
+    :data:`LEAD_MAX` of *ks*."""
+    nl = text.rfind("\n", max(0, ks - LEAD_MAX), ks)
+    if nl > 0 and text[max(0, nl - 2) : nl].rstrip("\r").endswith("^"):
+        return False
+    lead = text[nl + 1 : ks].replace("\r", "")
+    leads = [lead] + ([lead[1:]] if lead[:1] in _DIFF_MARKS else [])
+    if lead[:1] == "+":
+        leads.append(lead[1:].removeprefix(" "))
+    return any(not w or w.strip(_BLANKS) in ("export", "declare") for w in leads)
 
 
 def _read(rd: _Reader, ks: int, ke: int, key: str, row: KnownKeyRow) -> tuple[int, int, str] | None:
@@ -547,7 +780,7 @@ def _read_input(
             j = rd.blanks(j + 1)
             if j is None:
                 return None
-            return _value_after_sep(rd, j, gate, key)
+            return _value_after_sep(rd, j, gate, key, _JSON)
     # CLI flag.
     if "cli_flag" in row.inputs and key.startswith("--"):
         if nxt == "=":
@@ -580,7 +813,12 @@ def _read_input(
         if k is None:
             return None
         flush = sep == "=" and sep_at == ke and k == j
-        context = _LITERAL if flush else (_YAML if sep == ":" else _INI)
+        if sep == ":":
+            context = _YAML
+        elif (flush or rd.at(k) == '"') and _shell_line(text, ks):
+            context = _SHELL
+        else:
+            context = _LITERAL if flush else _INI
         return _value_after_sep(rd, k, gate, key, context)
     # ``KEY=value`` glued after a blank, a shell separator, a comma, a colon or an opening
     # quote or bracket. Why quotes and brackets are read:

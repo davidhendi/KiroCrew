@@ -150,6 +150,60 @@ JWTIO_DEFAULT = (
 )
 
 
+def escaped_quote_values(head: str, tail: str) -> list[tuple[str, str]]:
+    """A labelled value ``head``, a quote, then ``tail``, written in each form that keeps a
+    quote inside its quotes, as ``(text, the value as the text writes it)``: JSON, a shell
+    double-quoted string (also with blanks around its ``=``, or with a command, also one of
+    over 512 characters or one whose argument runs onto the next line, also before more
+    than 512 characters, another assignment or a redirection right after it) and a YAML
+    one, the shell splice ``'\\''`` (also in a shell trace before a command), a doubled
+    ``''`` (also after a quoted YAML key, there also after a backslash), a single-quoted
+    ``\\'`` on a shell and a ``key:`` line, and a value inside a JSON-encoded string,
+    compact or pretty-printed, with and without a backslash before its quote."""
+    value = head + '"' + tail
+    sql = "SELECT 1" + " UNION SELECT 1" * 40
+    long = "x" * 600
+    texts = [
+        (json.dumps({"password": value}), json.dumps(value)[1:-1]),
+        (f'DB_PASSWORD="{head}\\"{tail}"', f'{head}\\"{tail}'),
+        (f'DB_PASSWORD = "{head}\\"{tail}"', f'{head}\\"{tail}'),
+        (f'PGPASSWORD="{head}\\"{tail}" psql -h db -U app', f'{head}\\"{tail}'),
+        (f'PGPASSWORD="{head}\\"{tail}" psql -h db -U app -c "{sql}"', f'{head}\\"{tail}'),
+        (
+            f'PGPASSWORD="{head}\\"{tail}" psql -h db -U app -c "SELECT 1\nFROM t"',
+            f'{head}\\"{tail}',
+        ),
+        (
+            f'PGPASSWORD="{head}\\"{tail}" psql -h db -U app -c\'SELECT 1\nFROM t\'',
+            f'{head}\\"{tail}',
+        ),
+        (
+            f'PGPASSWORD="{head}\\"{tail}" psql -h db -U app -c "SELECT 1\nFROM t" -v x={long}',
+            f'{head}\\"{tail}',
+        ),
+        (
+            f'PGPASSWORD="{head}\\"{tail}" psql -h db -U app -c "SELECT 1\nFROM t" -v "x={long}',
+            f'{head}\\"{tail}',
+        ),
+        (f'DB_PASSWORD="{head}\\"{tail}" DB_USER=app ./migrate.sh', f'{head}\\"{tail}'),
+        (f'export DB_PASSWORD="{head}\\"{tail}" DB_USER=app', f'{head}\\"{tail}'),
+        (f'export DB_PASSWORD="{head}\\"{tail}">out.log', f'{head}\\"{tail}'),
+        (f'password: "{head}\\"{tail}"', f'{head}\\"{tail}'),
+        (f"DB_PASSWORD='{head}'\\''{tail}'", f"{head}'\\''{tail}"),
+        (f"+ DB_PASSWORD='{head}'\\''{tail}' ./run", f"{head}'\\''{tail}"),
+        (f"password='{head}''{tail}'", f"{head}''{tail}"),
+        (f"'password': '{head}''{tail}'", f"{head}''{tail}"),
+        (f"'password': '{head}\\''{tail}'", f"{head}\\''{tail}"),
+        (f"PASSWORD='{head}\\'{tail}'", f"{head}\\'{tail}"),
+        (f"password: '{head}\\'{tail}'", f"{head}\\'{tail}"),
+    ]
+    for inner in (value, head + '\\"' + tail):
+        written = json.dumps(json.dumps(inner)[1:-1])[1:-1]
+        for indent in (None, 2):
+            texts.append((json.dumps(json.dumps({"password": inner}, indent=indent)), written))
+    return texts
+
+
 # (name, text, expected redacted text, expected secret rule ids)
 def secret_cases() -> list[tuple[str, str, str, list[str]]]:
     T = "[REDACTED: credential]"

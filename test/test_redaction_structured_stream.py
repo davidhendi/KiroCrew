@@ -21,6 +21,7 @@ from redaction_structured_cases import (
     aws_secret,
     b64url_json,
     benign_cases,
+    escaped_quote_values,
     github_classic,
     jwt,
     link_token,
@@ -29,8 +30,10 @@ from redaction_structured_cases import (
     synth,
 )
 
+from kiro_crew import security
 from kiro_crew.security.redaction_structured import TAG, StreamRedactor, redact
 from kiro_crew.security.redaction_structured.stream import CONTEXT
+from kiro_crew.testing.synthetic_credentials import ALNUM
 
 ALL_TEXTS = [(n, t) for n, t, _, _ in secret_cases()] + benign_cases()
 ALL_TEXTS += [
@@ -69,6 +72,19 @@ def test_chunked_equals_whole_at_random_multi_splits(text: str) -> None:
 @pytest.mark.parametrize("text", [pytest.param(t, id=n) for n, t in ALL_TEXTS[:20]])
 def test_one_character_feeds(text: str) -> None:
     assert run_stream(list(text)) == redact(text)
+
+
+_TAIL = synth(14, ALNUM, 71)
+
+
+@pytest.mark.parametrize("text", [t for t, _ in escaped_quote_values("ab", _TAIL)])
+def test_a_value_holding_an_escaped_quote_is_masked_whole_in_a_stream(text: str) -> None:
+    whole, shown = redact(text), security.redact(text)
+    assert _TAIL not in whole[0] and _TAIL not in shown
+    for cut in range(len(text) + 1):
+        assert run_stream([text[:cut], text[cut:]]) == whole, f"split at {cut}"
+        s = security.StreamRedactor()
+        assert s.feed(text[:cut]) + s.feed(text[cut:]) + s.flush() == shown, f"split at {cut}"
 
 
 def _long_cases() -> list[tuple[str, str]]:
