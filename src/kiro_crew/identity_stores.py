@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import enum
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -110,10 +111,10 @@ class StoreRoot:
     ``env_var`` names the environment variable the CLI resolves this location's
     ROOT from (``XDG_DATA_HOME`` / ``LOCALAPPDATA`` / ``APPDATA``), or ``None``
     when the location is a fixed home anchor (macOS). It is honoured on the
-    SOURCE side of staging and state-db discovery, and on a POSIX row as an
-    extra DENY anchor on the file-tool floor (:func:`override_anchored_leaves`)
-    -- never for the fenced / trusted lists, which stay anchored so a redirected
-    path cannot become a forgeable trusted path.
+    SOURCE side of staging and state-db discovery, and on a POSIX row (and on
+    Windows a Windows row) as an extra DENY anchor on the file-tool floor
+    (:func:`override_anchored_leaves`) -- never for the fenced / trusted lists,
+    which stay anchored so a redirected path cannot become a forgeable trusted path.
 
     ``trust`` is DERIVED, not stored: kiro-cli's own stores are TRUSTED, every
     other product's are OTHER. One bit lives in one place (``product``), so the
@@ -173,16 +174,19 @@ def fenced_home_dirs() -> tuple[str, ...]:
 
 
 def override_anchored_leaves() -> tuple[tuple[str, tuple[str, ...], str], ...]:
-    """``(dir, (variable,), product dir)`` for each POSIX row, as ``host_auth`` projects.
+    """``(dir, (variable,), product dir)`` for each row with a root variable, as ``host_auth``
+    projects.
 
-    kiro-cli keeps its live store under ``$XDG_DATA_HOME`` when that is set, so the
-    floor re-anchors these directories there as deny targets. Windows rows stay
-    home-anchored (``security.paths_lists``), and nothing here is trusted.
+    kiro-cli keeps its live store under ``$XDG_DATA_HOME`` when that is set, and on
+    Windows under ``%LOCALAPPDATA%`` / ``%APPDATA%``, which folder redirection or a
+    roaming profile can move off the home, so the floor re-anchors these directories
+    there as deny targets. The Windows rows only on Windows: elsewhere those variables,
+    which WSL can inherit, name no store. Nothing here is trusted.
     """
     return tuple(
         (root.home_relative_dir, (root.env_var,), root.home_relative_dir.rsplit("/", 1)[-1])
         for root in IDENTITY_STORE_ROOTS
-        if root.platform is Platform.POSIX and root.env_var
+        if root.env_var and (root.platform is Platform.POSIX or sys.platform == "win32")
     )
 
 
