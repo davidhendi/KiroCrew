@@ -706,8 +706,8 @@ registered outside those prefixes.
 `/api/managed-environments/*` is owner-only for teammates through
 `teammate_access.is_owner_only_for_teammates`; `/api/cloud/*` refuses a teammate on a
 `kiro_managed_env` job. So is the live-target cutover, `POST
-/api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
-at another checkout and restarts it there, choosing the code every person on the
+/api/gateway/live-target/cutover` and its way back, `/restore` (`GATEWAY_CUTOVER_PATHS`):
+they repoint the gateway at another checkout, or back at the installed build, and restart it there, choosing the code every person on the
 Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
 So are the Computer Use live stream's routes, `/api/computer-use/live/*`
 (`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can

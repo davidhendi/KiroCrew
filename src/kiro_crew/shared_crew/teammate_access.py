@@ -94,7 +94,10 @@ MANAGED_ENV_PATH_PREFIXES = ("/api/managed-environments",)
 #: The live-target cutover (``dashboard/handlers/gateway_cutover.py``): it repoints
 #: the gateway at another checkout and restarts it there, so it chooses the code the
 #: gateway runs for every person on it.
-GATEWAY_CUTOVER_PATHS = ("/api/gateway/live-target/cutover",)
+GATEWAY_CUTOVER_PATHS = (
+    "/api/gateway/live-target/cutover",
+    "/api/gateway/live-target/restore",
+)
 
 #: The Computer Use live stream's routes (``dashboard/handlers/computer_use_live.py``):
 #: they start a stream of the window the agent drives on the host's desktop, which no

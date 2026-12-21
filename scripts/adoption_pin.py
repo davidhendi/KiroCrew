@@ -147,6 +147,7 @@ _HOST_ROUTE_NAMESPACE = "/api/gateway"
 _HOST_ROUTE_LEVELS = {
     gateway_cutover.POINTER_PATH: 34,
     gateway_cutover.CUTOVER_PATH: 34,
+    gateway_cutover.RESTORE_PATH: 104,
     gateway_cutover.LEASE_PATH: 34,
 }
 
