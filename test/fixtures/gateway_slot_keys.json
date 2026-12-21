@@ -1,0 +1,10 @@
+{
+  "$comment": [
+    "What a slot key can hold, consumed by BOTH suites: every character the gateway's fold keeps",
+    "(state_parts/slot_directory.py `_normalize_slot_key`) and the longest key it makes.",
+    "  - pytest  test/test_desktop_agent_sessions_state.py: the fold makes exactly these",
+    "  - node    website/electron/test/desktop-agent-open-in-app.test.js: the shell opens each"
+  ],
+  "chars": "-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz",
+  "max_chars": 249
+}

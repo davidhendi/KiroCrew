@@ -1180,6 +1180,11 @@ from kiro_crew.dashboard.handlers.decisions_sagemaker import (  # noqa: E402, F4
     api_decisions_provider_sagemaker_test,
 )
 
+# The panel's answer to the desktop agent's ``open_in_app``.
+from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import (  # noqa: E402, F401
+    api_desktop_agent_opened,
+)
+
 # MCP message-body fields — owner-gated, and the ONLY writer of
 # ``mcp_body_fields.json`` (see ``security.mcp_body_fields``).
 from kiro_crew.dashboard.handlers.mcp_body_fields import (  # noqa: E402, F401

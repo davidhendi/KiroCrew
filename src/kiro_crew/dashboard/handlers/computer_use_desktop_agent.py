@@ -82,6 +82,14 @@ ERR_STOPPED = "desktop_agent_stopped"
 #: person had in front, its window title, and whether screenshots are on.
 #: Context for the person's next message, never a turn or a transcript row.
 DESKTOP_AGENT_REQUEST_PREFIX = "[Desktop agent request]"
+#: The request entry's routing line: Kiro Crew's own sessions and places are read and
+#: opened through the session tools (``mcp_tools.catalog.desktop_sessions``), never by
+#: driving the app's window.
+DESKTOP_AGENT_SESSIONS_ROUTING = (
+    "For the person's Kiro Crew sessions or a place in Kiro Crew, use sessions_overview, "
+    "sessions_find and open_in_app, never the computer_* tools on the Kiro Crew window. "
+    "For a closed chat use search_chat_history."
+)
 #: The pending-context source the request entry is seated under.
 CONTEXT_SOURCE = "desktop agent"
 #: How long the request entry stays seatable: one ask, answered soon after.
@@ -652,7 +660,8 @@ def _push_slots(state: Any) -> None:
 
 
 def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
-    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode."""
+    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode,
+    and the routing line for Kiro Crew's own sessions and places."""
     from kiro_crew.computer_use import policy
 
     name = _one_line(front.name if front is not None else "") or "unknown"
@@ -666,6 +675,7 @@ def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
         f"Front app: {policy.redact_result(name)}",
         f"Front window: {policy.redact_result(title) if title else 'unknown'}",
         f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
+        DESKTOP_AGENT_SESSIONS_ROUTING,
     ]
     return "\n".join(lines)
 

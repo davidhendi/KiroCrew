@@ -276,6 +276,8 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
     )
+    # The panel's answer to an ``open_in_app`` (handlers/desktop_agent_sessions_routes.py).
+    app.router.add_post("/api/computer-use/desktop-agent/opened", handlers.api_desktop_agent_opened)
     # System Settings' window frame for the permission guide, under the same gate
     # (``handlers/computer_use_settings_window.py``).
     app.router.add_get(

@@ -22,6 +22,7 @@ from kiro_crew.constants import (
     WAIT_TOOL_MAX_SECS,
 )
 from kiro_crew.instances.crew_ref import MAX_CREW_REF_LEN
+from kiro_crew.mcp_tools.catalog.desktop_sessions import QUERY_MAX_CHARS, TARGET_MAX_CHARS
 from kiro_crew.validation_parts.artifact_schemas import _ARTIFACT_FOLDER_REF_MAX
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.validation_parts.input_bounds import (
@@ -393,6 +394,19 @@ LIST_SESSIONS_SCHEMA = ToolSchema(
         FieldSpec("summarize", bool, required=False, default=False),
         FieldSpec("crew", str, required=False, max_len=MAX_SHORT_STRING, pattern=_CREW_RE),
     ],
+)
+
+# The desktop agent's session tools. Their routes check the caller and the values again.
+SESSIONS_OVERVIEW_SCHEMA = ToolSchema(tool_name="sessions_overview", fields=[])
+
+SESSIONS_FIND_SCHEMA = ToolSchema(
+    tool_name="sessions_find",
+    fields=[FieldSpec("query", str, required=True, max_len=QUERY_MAX_CHARS)],
+)
+
+OPEN_IN_APP_SCHEMA = ToolSchema(
+    tool_name="open_in_app",
+    fields=[FieldSpec("target", str, required=True, max_len=TARGET_MAX_CHARS)],
 )
 
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.

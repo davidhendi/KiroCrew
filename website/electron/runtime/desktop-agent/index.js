@@ -87,6 +87,8 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
  *   (front-app.js `readFrontApp`)
  * @param {() => Promise<boolean>} [deps.openAskApp] open the nested Ask app
  *   (ask-app.js `createAskAppOpener`); answers whether it was opened
+ * @param {(request: unknown) => boolean} [deps.openInApp] bring the main window up
+ *   on a session or a dashboard page (open-in-app.js `createOpenInApp`)
  * @param {(url: string, init: object) => Promise<object>} [deps.fetchFn] the
  *   shell's own requests to the gateway (run-stop.js)
  * @param {(line: string) => void} [deps.log]
@@ -114,6 +116,7 @@ function init({
   openExternal = () => {},
   frontApp = async () => null,
   openAskApp = async () => false,
+  openInApp = () => false,
   fetchFn,
   log = () => {},
 }) {
@@ -451,6 +454,7 @@ function init({
       fitPanel: (size) => panel.fitSize(size),
       isPanelContents: (wc) => panel.isPanelContents(wc),
       panelDocument: (wc) => panel.panelDocument(wc),
+      openInApp: (request) => openInApp(request),
     },
   });
 

@@ -31,6 +31,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Container, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.search_fold import letter_start
+
 if TYPE_CHECKING:
     from kiro_crew.history_vectors import SessionVectorStore
 
@@ -473,7 +475,8 @@ def chunk_snippet(
     if end - start > width:
         centre = (start + end) // 2
         start = max(start, centre - width // 2)
-        end = min(end, start + width)
+        end = letter_start(text, min(end, start + width))
+        start = letter_start(text, start)
     frag = " ".join(text[start:end].split())
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""

@@ -27,6 +27,7 @@ const INVOKES = {
   "desktop-agent:open-ask-app": { args: [], refusal: false },
   "desktop-agent:panel-size": { args: [{ width: 160, height: 120 }], refusal: false },
   "desktop-agent:state": { args: [{ live: true, listening: false }], refusal: false },
+  "desktop-agent:open-in-app": { args: [{ kind: "session", target: "login" }], refusal: null },
 };
 const SENDS = ["desktop-agent:hide", "desktop-agent:claim-mic"];
 const STATE = "desktop-agent:state";
@@ -109,6 +110,38 @@ test("the panel's own sends are honored, and its state is answered true once app
   assert.deepEqual(other.sent, [["desktop-agent:stop-other-voice"]]);
   await h.send("desktop-agent:hide", wc);
   assert.equal(panel.visible, false);
+});
+
+test("an open in the app is the panel's alone and answers whether the window showed it", BOUNDED, async () => {
+  const opens = [];
+  let shows = true;
+  const openInApp = (request) => {
+    opens.push(request);
+    return shows;
+  };
+  const { h, wc } = await withPanel({ openInApp });
+  const other = h.dashboard();
+  const outsider = h.dashboard({ admit: false, url: "https://example.com/" });
+  const OPEN = "desktop-agent:open-in-app";
+  const request = { kind: "session", target: "login" };
+  for (const sender of [outsider, other, null]) {
+    // null, not false: a page that is not the panel leaves the answer to the panel.
+    assert.equal(await h.invoke(OPEN, sender, request), null);
+  }
+  const frameEvent = h.eventFor(wc, { senderFrame: { url: `${BACKEND_URL}/frame` } });
+  assert.equal(await h.handlers.get(OPEN)(frameEvent, request), null);
+  assert.deepEqual(opens, [], "nothing but the panel's top document opens anything");
+  assert.equal(await h.invoke(OPEN, wc, request), true);
+  shows = false;
+  assert.equal(await h.invoke(OPEN, wc, { kind: "location", target: "/settings" }), false);
+  assert.deepEqual(opens, [request, { kind: "location", target: "/settings" }]);
+});
+
+test("without an opener, or with one that throws, an open from the panel answers false", BOUNDED, async () => {
+  for (const options of [undefined, { openInApp: () => { throw new Error("gone"); } }]) {
+    const { h, wc } = await withPanel(options);
+    assert.equal(await h.invoke("desktop-agent:open-in-app", wc, { kind: "session", target: "a" }), false);
+  }
 });
 
 test("a malformed state is ignored and answers false", BOUNDED, async () => {
@@ -195,7 +228,9 @@ test("a gate or an owner that fails answers the channel's no and never rejects",
   });
   const event = { sender, senderFrame: sender.mainFrame };
   for (const [channel, { args, refusal }] of Object.entries(INVOKES)) {
-    assert.deepEqual(await handlers.get(channel)(event, ...args), refusal, channel);
+    // The panel itself asks here, so its failed open is a no (false), not "ask the panel".
+    const no = channel === "desktop-agent:open-in-app" ? false : refusal;
+    assert.deepEqual(await handlers.get(channel)(event, ...args), no, channel);
   }
   for (const channel of SENDS) await listeners.get(channel)(event, { live: true });
   assert.ok(lines.length >= 7, "every failure is logged");

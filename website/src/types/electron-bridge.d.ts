@@ -301,6 +301,11 @@ declare global {
      *  the window has taken it, false when it was refused. Absent in an app
      *  that predates it. */
     setPanelSize?: (size: { width: number; height: number }) => Promise<boolean>
+    /** Bring up a session (`target` a slot key) or a dashboard route in the
+     *  app's window, as the companion's "Open session" does. Resolves true
+     *  once the window shows it, false at or past `expiresAt` (epoch ms). Absent
+     *  in an app that predates it. */
+    openInApp?: (request: { kind: 'session' | 'location'; target: string; expiresAt: number }) => Promise<boolean | null>
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in

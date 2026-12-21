@@ -22,6 +22,7 @@ const ROOT = path.join(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").split("\r\n").join("\n");
 const OWNER_FILES = [
   "index.js", "hotkey.js", "panel-window.js", "tray-items.js", "ipc.js", "mic-owner.js", "run-stop.js", "ask-app.js",
+  "open-in-app.js",
 ];
 
 // --- tray -------------------------------------------------------------------
@@ -209,6 +210,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
   "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onStopOtherVoice", "claimMic", "setPanelSize",
+  "openInApp",
 ];
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
@@ -218,6 +220,18 @@ test("the preload exposes desktopAgentAPI with exactly the contract's methods, o
   assert.equal(loadPreload({ remote: undefined }).api, undefined, "an unanswered check is remote");
   assert.equal(loadPreload({ platform: "linux" }).api, undefined);
   assert.equal(loadPreload({ platform: "win32" }).api, undefined);
+});
+
+test("the preload's open carries a kind, a target and an end, and nothing else", BOUNDED, async () => {
+  const { api, calls } = loadPreload();
+  for (const bad of [null, "session:a", { kind: "session" }, { target: "a" }, { kind: 1, target: "a" }, { kind: "session", target: "a" }]) {
+    assert.equal(await api.openInApp(bad), false, JSON.stringify(bad));
+  }
+  assert.equal(
+    await api.openInApp({ kind: "session", target: "chat-7", expiresAt: 5, extra: "x" }),
+    "answer:desktop-agent:open-in-app",
+  );
+  assert.deepEqual(calls, [["invoke", "desktop-agent:open-in-app", { kind: "session", target: "chat-7", expiresAt: 5 }]]);
 });
 
 test("the preload's calls carry only what the contract names", BOUNDED, async () => {

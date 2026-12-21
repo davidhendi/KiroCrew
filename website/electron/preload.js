@@ -491,6 +491,16 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve(false);
       return ipcRenderer.invoke("desktop-agent:panel-size", { width, height });
     },
+    // The agent's open_in_app: the main window comes up on a session or a
+    // dashboard page. Answers whether it showed it, null where this is not the panel.
+    openInApp: (request) => {
+      const kind = request && typeof request === "object" ? request.kind : undefined;
+      const target = request && typeof request === "object" ? request.target : undefined;
+      const expiresAt = request && typeof request === "object" ? request.expiresAt : undefined;
+      if (typeof kind !== "string" || typeof target !== "string") return Promise.resolve(false);
+      if (!Number.isFinite(expiresAt)) return Promise.resolve(false);
+      return ipcRenderer.invoke("desktop-agent:open-in-app", { kind, target, expiresAt });
+    },
   });
 }
 

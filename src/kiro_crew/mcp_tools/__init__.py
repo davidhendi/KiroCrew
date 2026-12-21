@@ -50,6 +50,8 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "app_store",
     "permissions",
     "result",
+    # Given to the desktop agent's chat alone, through its tool policy.
+    "desktop_sessions",
     # Last: the tools installed apps declare. A core name always wins over an app's.
     "app_tools",
 )

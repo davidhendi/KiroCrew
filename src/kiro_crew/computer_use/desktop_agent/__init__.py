@@ -106,6 +106,21 @@ def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
         return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
 
 
+def open_refusal(session_key: str) -> "str | None":
+    """BLOCKING (a takeover may still be settling). The hold's refusal for the desktop
+    chat *session_key*'s ``open_in_app``, or ``None``. Never raises.
+
+    The latch the mutating ``computer_*`` verbs pass: the open raises the main window, so
+    it waits out a pause and a stop as they do. *session_key* is the attested caller.
+    """
+    try:
+        caller = desktop_caller(session_key, attested=True)
+        return hold.get_hold().run_refusal(caller.root)
+    except Exception:
+        logger.debug("desktop agent hold read failed", exc_info=True)
+        return hold.REFUSAL_STOPPED
+
+
 def approval_declined(session_key: str) -> bool:
     """Whether an approval request from *session_key* is declined at once. Never raises.
 
@@ -190,6 +205,7 @@ __all__ = [
     "identity",
     "is_desktop_session",
     "note_target",
+    "open_refusal",
     "own_input",
     "pointer_refusal",
     "screenshots_withheld",

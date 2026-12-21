@@ -618,7 +618,8 @@ def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
     assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert len(lines) == 5
+    assert lines[5] == mod.DESKTOP_AGENT_SESSIONS_ROUTING
+    assert len(lines) == 6
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:

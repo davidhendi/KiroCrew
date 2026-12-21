@@ -414,6 +414,8 @@ class TestReadsModeFirstPartyMcpProof:
                 (self.CORE, "get_chat_session"),
                 (self.CORE, "skill_search"),
                 (self.CORE, "local_knowledge_search"),
+                (self.CORE, "sessions_overview"),
+                (self.CORE, "sessions_find"),
             }
         )
         for server, tool in sorted(_FIRST_PARTY_READ_ONLY_MCP_TOOLS):
@@ -456,7 +458,16 @@ class TestReadsModeFirstPartyMcpProof:
         ), server
 
     @pytest.mark.parametrize(
-        "tool", ["learn_add", "spawn_run", "send_message", "list_sessions", "Memory_Recall", ""]
+        "tool",
+        [
+            "learn_add",
+            "spawn_run",
+            "send_message",
+            "list_sessions",
+            "open_in_app",
+            "Memory_Recall",
+            "",
+        ],
     )
     def test_another_core_tool_is_not_proven(self, tool):
         from kiro_crew.hooks import _is_first_party_read_only_mcp_tool

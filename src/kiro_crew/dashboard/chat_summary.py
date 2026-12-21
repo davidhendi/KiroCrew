@@ -613,6 +613,17 @@ async def read_cached_intent_summary(log: "ConversationLog", slot: Any) -> tuple
     predecessor's summary. Unreadable fails closed; a lock timeout is the same
     empty result.
     """
+    try:
+        return await read_intent_summary_or_busy(log, slot)
+    except TranscriptBusy:
+        return None, False
+
+
+async def read_intent_summary_or_busy(
+    log: "ConversationLog", slot: Any
+) -> tuple[dict | None, bool]:
+    """:func:`read_cached_intent_summary` for a caller that says what it could not read:
+    raises ``TranscriptBusy`` while another writer holds the transcript."""
     if is_incognito_transcript(getattr(slot, "memory_mode", "")):
         return None, False
     history_key = slot_history_key(slot)
@@ -623,7 +634,4 @@ async def read_cached_intent_summary(log: "ConversationLog", slot: Any) -> tuple
                 return None, False
             return log.read_intent_summary(history_key)
 
-    try:
-        return await asyncio.to_thread(_read)
-    except TranscriptBusy:
-        return None, False
+    return await asyncio.to_thread(_read)
