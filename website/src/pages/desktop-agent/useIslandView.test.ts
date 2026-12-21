@@ -1,23 +1,24 @@
 /**
  * Which face the desktop agent panel shows (`useIslandView`): the pill while
- * nothing runs, the mark for a live run, the island the mark opens, a card
- * that opens the island and closes it once answered, an error that opens it,
- * and the ending's mark. Also the caption's timers, on fake timers: a step's
- * words for STEP_CAPTION_MS, the reply for REPLY_CAPTION_MS, then the fade
- * and the hide. Plus the pure rulings the mark reads (`desktopAgentIsland.ts`).
+ * nothing runs, the orb it folds to, the mark for a live run, the island the
+ * mark opens, a card that opens the island and closes it once answered, an
+ * error that opens it, and the ending's mark with whether it is unread. Also
+ * the caption's timers, on fake timers: a step's words for STEP_CAPTION_MS,
+ * the reply for REPLY_CAPTION_MS, then the fade and the hide. Plus the pure
+ * rulings the mark reads (`desktopAgentIsland.ts`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import type { DesktopAgentStep } from './desktopAgentSteps'
 import { islandEnding, MARK_FADE_MS, REPLY_CAPTION_MS, STEP_CAPTION_MS, useIslandView, type IslandViewInputs } from './useIslandView'
-import { ghostMood, GHOST_POSE, markMood, markWordKey, runRowText } from './desktopAgentIsland'
+import { ghostMood, GHOST_POSE, markMood, markWordKey } from './desktopAgentIsland'
 
 const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentStep =>
   ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
 
 const idle = (): IslandViewInputs => ({
-  live: false, steps: [], reply: '', request: '', reason: '', failure: '', alert: '', cardUp: false, summons: 0, still: false, hide: vi.fn(),
+  live: false, steps: [], reply: '', request: '', reason: '', failure: '', alert: '', cardUp: false, summons: 0, foldable: true, still: false, hide: vi.fn(),
 })
 
 function render(initial: Partial<IslandViewInputs> = {}) {
@@ -108,11 +109,12 @@ describe('useIslandView: the faces', () => {
     expect(now().ending).toBeNull()
   })
 
-  it('a summons shows the pill, whatever the mark was showing', () => {
+  it('a summons shows the pill, whatever the mark was showing, once the ending was seen', () => {
     const { set, now } = render()
     set({ live: true, steps: [step('a')] })
     set({ live: false, reply: 'It is 4.' })
     expect(now().view).toBe('mark')
+    act(() => now().see())
     set({ summons: 1 })
     expect(now().view).toBe('pill')
     expect(now().caption).toBe('')
@@ -320,11 +322,13 @@ describe('the island\'s rulings', () => {
     // An ending with no reason on the State is still done.
     expect(markMood('idle', 'done')).toBe('done')
     expect(markMood('working', null)).toBe('working')
-    expect(GHOST_POSE).toEqual({ idle: 1, listening: 5, working: 4, paused: 3, stopped: 6, done: 2 })
+    // 0-based: reading aloud is pose-1 and a waiting card pose-8.
+    expect(GHOST_POSE).toEqual({ idle: 1, listening: 5, speaking: 0, working: 4, paused: 3, stopped: 6, done: 2, waiting: 7 })
   })
 
   it('the ghost\'s mood follows the status line', () => {
     expect(ghostMood('desktopAgent.panel.status_listening', false)).toBe('listening')
+    expect(ghostMood('desktopAgent.panel.status_speaking', false)).toBe('speaking')
     expect(ghostMood('desktopAgent.panel.status_paused', true)).toBe('paused')
     expect(ghostMood('desktopAgent.panel.status_stopping', true)).toBe('stopped')
     expect(ghostMood('desktopAgent.panel.status_stopped', false)).toBe('stopped')
@@ -334,12 +338,138 @@ describe('the island\'s rulings', () => {
     expect(ghostMood(null, false)).toBe('idle')
   })
 
-  it('the island\'s row: the step running now, or the status words', () => {
-    expect(runRowText('Working', 'working', [])).toEqual({ text: 'Working', step: false })
-    expect(runRowText('Working', 'working', [step('a', { done: false })])).toEqual({ text: 'Click in Notes', step: true })
-    // A step that returned is not running: the status words, until the next.
-    expect(runRowText('Working', 'working', [step('a')])).toEqual({ text: 'Working', step: false })
-    expect(runRowText('Paused', 'paused', [step('a', { done: false })])).toEqual({ text: 'Paused', step: false })
-    expect(runRowText('Stopping', 'stopped', [step('a', { done: false })])).toEqual({ text: 'Stopping', step: false })
+})
+
+describe('useIslandView: the orb it rests as', () => {
+  it('an empty typing face folds to the orb when it loses the keys, with no timer, and stays', () => {
+    const { now, hide } = render()
+    expect(now().view).toBe('pill')
+    act(() => now().fold())
+    expect(now().view).toBe('orb')
+    act(() => { vi.advanceTimersByTime(10 * 60_000) })
+    expect(now().view).toBe('orb')
+    expect(hide).not.toHaveBeenCalled()
+  })
+
+  it('a face with words, a notice or a listening session does not fold', () => {
+    const { set, now } = render({ foldable: false })
+    act(() => now().fold())
+    expect(now().view).toBe('pill')
+    // Once it holds nothing but an empty field again, the fold shows.
+    set({ foldable: true })
+    expect(now().view).toBe('orb')
+    // Listening, a notice or words come back while it rests: the pill shows them.
+    set({ foldable: false })
+    expect(now().view).toBe('pill')
+  })
+
+  it('a press on the orb or a summons opens typing again', () => {
+    const { set, now } = render()
+    act(() => now().fold())
+    act(() => now().unfold())
+    expect(now().view).toBe('pill')
+    act(() => now().fold())
+    set({ summons: 1 })
+    expect(now().view).toBe('pill')
+  })
+
+  it('a run that starts from the orb shows its mark, and a new span starts unfolded', () => {
+    const { set, now } = render()
+    act(() => now().fold())
+    set({ live: true })
+    expect(now().view).toBe('mark')
+    set({ live: false })
+    expect(now().view).toBe('pill')
+  })
+})
+
+describe('useIslandView: an unread ending', () => {
+  const endDone = (r: ReturnType<typeof render>) => {
+    r.set({ live: true, steps: [step('a')] })
+    r.set({ live: false, reply: 'It is 4.', reason: 'done' })
+  }
+
+  it('a done or not done ending is unread until the person looks at it', () => {
+    const done = render()
+    endDone(done)
+    expect(done.now().unread).toBe('done')
+    act(() => done.now().see())
+    expect(done.now().unread).toBeNull()
+    const notDone = render()
+    notDone.set({ live: true, steps: [step('a', { failed: true })] })
+    notDone.set({ live: false })
+    expect(notDone.now().unread).toBe('not-done')
+    // A stopped run is no unread ending.
+    const stopped = render()
+    stopped.set({ live: true, steps: [step('a')] })
+    stopped.set({ live: false, reason: 'person' })
+    expect(stopped.now().ending).toBe('stopped')
+    expect(stopped.now().unread).toBeNull()
+  })
+
+  it('stays unread after its face fades and the panel hides, and a summons then opens the ended run', () => {
+    const r = render()
+    endDone(r)
+    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS) })
+    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
+    expect(r.hide).toHaveBeenCalledTimes(1)
+    expect(r.now().ending).toBeNull()
+    expect(r.now().unread).toBe('done')
+    r.set({ summons: 1 })
+    expect(r.now().view).toBe('island')
+    expect(r.now().unread).toBeNull()
+    // Closed, it is the input; the next summons shows the input too.
+    act(() => r.now().collapse())
+    expect(r.now().view).toBe('pill')
+    r.set({ summons: 2 })
+    expect(r.now().view).toBe('pill')
+  })
+
+  it('a summons over a not done ending nobody looked at opens that run', () => {
+    const r = render()
+    r.set({ live: true, steps: [step('a', { failed: true })] })
+    r.set({ live: false })
+    r.set({ summons: 1 })
+    expect(r.now().view).toBe('island')
+    expect(r.now().ending).toBeNull()
+  })
+
+  it('opening the run or a new run clears it', () => {
+    const opened = render()
+    endDone(opened)
+    act(() => opened.now().expand())
+    expect(opened.now().unread).toBeNull()
+    const next = render()
+    endDone(next)
+    next.set({ live: true, request: 'r2' })
+    expect(next.now().unread).toBeNull()
+  })
+
+  it('the pointer over the ending holds its time to hide, and its leaving starts it again', () => {
+    const r = render()
+    endDone(r)
+    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 10) })
+    act(() => r.now().hold(true))
+    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS * 3) })
+    expect(r.now().fading).toBe(false)
+    expect(r.hide).not.toHaveBeenCalled()
+    act(() => r.now().hold(false))
+    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 1) })
+    expect(r.now().fading).toBe(false)
+    act(() => { vi.advanceTimersByTime(1) })
+    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
+    expect(r.hide).toHaveBeenCalledTimes(1)
+  })
+
+  it('a stopped run still hides after 8 s, as before', () => {
+    const r = render()
+    r.set({ live: true, steps: [step('a')] })
+    r.set({ live: false, reason: 'person' })
+    act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS - 1) })
+    expect(r.now().fading).toBe(false)
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(r.now().fading).toBe(true)
+    act(() => { vi.advanceTimersByTime(MARK_FADE_MS) })
+    expect(r.hide).toHaveBeenCalledTimes(1)
   })
 })

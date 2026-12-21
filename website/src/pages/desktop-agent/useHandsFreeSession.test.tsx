@@ -193,8 +193,8 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     const view = mount()
     await openSession(view)
     noteSpoken('Which file should I open?')
-    noteAudible('Which file should I open?')
-    noteAudible(null)
+    act(() => noteAudible('Which file should I open?'))
+    act(() => noteAudible(null))
     noteSpoken('🙂')
     field.current = 'the second one'
     act(() => view.result.current.onEndpoint())
@@ -1522,7 +1522,7 @@ describe('hands-free session: barge-in over a reply', () => {
     async function longReply(view: ReturnType<typeof mount>) {
       await openSession(view)
       noteSpoken(playing)
-      noteAudible(playing)
+      act(() => noteAudible(playing))
       for (let i = 1; i <= 9; i++) noteSpoken(`Then step number ${i} follows.`)
       act(() => { view.store.dispatch(setVoicePlaying(true)) })
     }

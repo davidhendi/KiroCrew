@@ -5677,6 +5677,7 @@
       "custom_answer": "Свой ответ",
       "dismiss": "Скрыть",
       "dismiss_hint": "Если скрыть вопрос, агент перестанет ждать ответа.",
+      "dismiss_hint_short": "Скрыть: выполнение продолжится без ответа.",
       "dismiss_question_without_answering": "Скрыть вопрос без ответа",
       "n_still_unanswered": "Без ответа: {{count}}",
       "next": "Далее",
@@ -24495,7 +24496,8 @@
       "stop_listening": "Перестать слушать",
       "stop_voice": "Остановить озвучивание",
       "listening_ended": "Прослушивание остановлено",
-      "status_speaking": "Идёт озвучивание"
+      "status_speaking": "Идёт озвучивание",
+      "voice_failed": "Сбой голосового ввода"
     },
     "step": {
       "an_app": "приложение",

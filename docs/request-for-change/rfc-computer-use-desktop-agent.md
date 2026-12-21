@@ -103,6 +103,11 @@ The repository owner decided the following points. This RFC designs within them.
    - pressing the desktop-agent shortcut again stops a run, and no bare Escape is registered (`docs/decisions/2026-12-08-a-person-may-bind-a-stop-key-in-settings-shortcuts.md`);
    - the person's input to the driven app is detected;
    - a listen-only tap comes later, only behind a permission step the person clicks, and it never records key contents.
+8. **The resting panel is no bigger than one icon.** The maintainer asked for this. This RFC meets it with a pinned orb:
+   - At rest the panel is a 36 pt orb with the ghost, under the top center of the display.
+   - During a run it is the orb with a ring that shows the run's state, and Stop beside it for the whole run. The newest step, Pause and the opened run come in to the right of Stop.
+   - The panel window is pinned at its left edge, so every face grows right and down from the orb, and the orb and Stop never move.
+   - The menu bar item shows a badge for an ending the person has not seen. A live run has no badge there: the panel stays on screen with its ring.
 
 ## Goals
 

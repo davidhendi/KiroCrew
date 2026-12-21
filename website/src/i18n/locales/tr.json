@@ -6874,6 +6874,7 @@
       "custom_answer": "Özel yanıt",
       "dismiss": "Kapat",
       "dismiss_hint": "Soruyu kapatmak, ajanın yanıt beklemesini durdurur.",
+      "dismiss_hint_short": "Kapat: çalışma yanıt olmadan sürer.",
       "dismiss_question_without_answering": "Soruyu yanıtlamadan kapat",
       "n_still_unanswered": "{{count}} soru hâlâ yanıtsız",
       "next": "İleri",
@@ -23433,7 +23434,8 @@
       "stop_listening": "Dinlemeyi durdurun",
       "stop_voice": "Okumayı durdur",
       "listening_ended": "Dinleme durdu",
-      "status_speaking": "Sesli okunuyor"
+      "status_speaking": "Sesli okunuyor",
+      "voice_failed": "Sesli giriş başarısız oldu"
     },
     "step": {
       "an_app": "bir uygulama",

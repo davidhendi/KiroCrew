@@ -5477,6 +5477,7 @@
       "custom_answer": "Benutzerdefinierte Antwort",
       "dismiss": "Schließen",
       "dismiss_hint": "Das Verwerfen der Frage beendet das Warten des Agenten auf eine Antwort.",
+      "dismiss_hint_short": "Schließen: Es geht ohne Antwort weiter.",
       "dismiss_question_without_answering": "Frage ohne Antwort schließen",
       "n_still_unanswered": "{{count}} noch unbeantwortet",
       "next": "Weiter",
@@ -23433,7 +23434,8 @@
       "stop_listening": "Zuhören beenden",
       "stop_voice": "Vorlesen stoppen",
       "listening_ended": "Zuhören beendet",
-      "status_speaking": "Wird vorgelesen"
+      "status_speaking": "Wird vorgelesen",
+      "voice_failed": "Spracheingabe fehlgeschlagen"
     },
     "step": {
       "an_app": "einer App",

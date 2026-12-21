@@ -4,24 +4,33 @@
  * The panel (`/desktop-agent`) on its transparent window, in light and dark,
  * shot at the size the window takes (the frame the page reports through
  * `setPanelSize`) over a desktop backdrop, once the surface has reached that
- * size: the input pill in typing and in voice mode, the pill with the
- * Permissions card under the field while a grant is missing, listening, the mark a
- * live run collapses to (the ghost, the chip with Stop, the newest step's
- * caption), the mark paused, the opened island with its steps, an approval and
- * a question that open it by themselves, that question locked from the
- * person's Stop while the stop is on its way, a security-rule override card, a
- * streamed reply, the island's header once the run is over (with New), the
- * mark a run ends with (done with its reply, stopped, not done with a refused
- * step), the voice setup link, each error line the panel shows, and the
- * Permissions card's failed read with Retry. Then, in light and
- * dark, Settings > Shortcuts with the Ask Kiro Crew row and the setup card
- * under Settings > Computer Use: Turn on, the shortcut step Off and on with
- * Turn on shortcut, the Allow and Click Allow again microphone states, the
- * Permissions card (Allow on each grant, then Allowed; the info tip on a
- * grant's name; its failed read with Retry; Screen Recording keeping Allowed
- * beside Restart Kiro Crew, with its restart line,
- * and that restart refused, with its error line; a row after a refused ask, offering Open System Settings with its answer line), a refused
- * shortcut, the screenshots switch with its tip, and its notices.
+ * size: the typing face in typing and in voice mode, the typing face with the
+ * Permissions card under the field while a grant is missing, listening, a
+ * run's one-row face (the orb with its ring, Stop in the slot beside it, the
+ * newest step's words), that face paused, the opened run with its steps, an
+ * approval and a question that open it by themselves, that question locked
+ * from the person's Stop while the stop is on its way, a security-rule
+ * override card, a streamed reply, the opened run's head row once the run is
+ * over (with New), the face a run ends with (done with its reply, stopped,
+ * not done with a refused step), the voice setup link, each error line the
+ * panel shows, and the Permissions card's failed read with Retry. A reply
+ * read aloud shows Stop reading in the slot and the words Reading aloud
+ * (`panel-speaking`), and the opened run over a session keeps words heard as
+ * one Send control in its head row (`panel-island-heard`). After them, the
+ * orb's frames (`lib/desktop-agent-orb-scenes.mjs`): the orb the panel rests
+ * as, a run between steps, that face revealed by a hover, its Tab order with
+ * keys alone, Sending, Voice failed, an approval in its first 0.5 s, and the
+ * compact question card's variants. `DA_SCENES=<name>,<name>` shoots only
+ * those panel frames. Then,
+ * in light and dark, Settings > Shortcuts with the Ask Kiro Crew row and the
+ * setup card under Settings > Computer Use: Turn on, the shortcut step Off
+ * and on with Turn on shortcut, the Allow and Click Allow again microphone
+ * states, the Permissions card (Allow on each grant, then Allowed; the info
+ * tip on a grant's name; its failed read with Retry; Screen Recording keeping
+ * Allowed beside Restart Kiro Crew, with its restart line, and that restart
+ * refused, with its error line; a row after a refused ask, offering Open
+ * System Settings with its answer line), a refused shortcut, the screenshots
+ * switch with its tip, and its notices.
  * Then the permission guide (`/desktop-agent/guide?grant=<word>`) on its own, in
  * light and dark, at its window's size over the backdrop, as the guide window
  * shows it: for each grant, the heading naming the grant, the tile with its
@@ -30,19 +39,14 @@
  * (`permission-guide-<grant>-<theme>.png`); and a failed tile read, with its
  * error line, Ask the agent in the neutral link colour and Retry
  * (`permission-guide-error-<theme>.png`).
- * Last, a video of one run on the one surface: the pill, a send that folds it
- * to the mark, the mark opened to the island and closed again, an approval
- * that opens it by itself, and the mark the finished run leaves
+ * Last, a video of one run on the one surface: the typing face, a send that
+ * folds it to the run's face, that face opened to the run and closed again,
+ * an approval that opens it by itself, and the face the finished run leaves
  * (`island-transitions.webm`, and `.mp4` when ffmpeg is on PATH or at
  * `FFMPEG`); and a video of a hands-free session (`hands-free-panel`): the
  * shortcut opens listening, the words heard fill the field, the utterance that
- * names the agent goes as a request, the run answers, the session listens on
- * in the pill, and two Escapes close it. `DA_ONLY=hands-free` records only
- * that video. Among the panel frames, a session's reply read aloud shows its
- * stop as Stop reading, said next to the icon (`panel-speaking`), and the opened
- * island over a run keeps words heard with no name for a press, shown on Send
- * (`panel-island-heard`). `DA_SCENES=<name>,<name>` shoots only those panel
- * frames.
+ * names the agent goes as a request, the run answers, the session listens on,
+ * and two Escapes close it. `DA_ONLY=hands-free` records only that video.
  *
  * Runs the REAL built SPA (website/dist) on loopback with every /api/** call and
  * the desktop app's bridge (`window.desktopAgentAPI`) answered from fixtures: no
@@ -58,12 +62,20 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { serveDist } from './lib/serve-dist.mjs'
 import { json, logPageProblems, stubDashboardApi } from './lib/stub-dashboard-api.mjs'
+import { orbScenes } from './lib/desktop-agent-orb-scenes.mjs'
+import { assertFrame, assertFramesFollow, freeze, textLines, thaw, watchFrames } from './lib/desktop-agent-frame-probe.mjs'
 
 const OUT = process.argv[2] || '/tmp/da-r5-shots'
 mkdirSync(OUT, { recursive: true })
 
 const SLOT = 'desktop-1'
-/** Room around the panel's largest size (480x360), for the backdrop. */
+/** The shell's size clamp (`panel-window.js` `clampPanelSize`): the 36x36 orb
+ *  is the least the window takes, 340x360 the most. */
+const WINDOW_MIN = { width: 36, height: 36 }
+const WINDOW_MAX = { width: 340, height: 360 }
+/** One row of any face: as tall as the orb. */
+const ROW_HEIGHT = WINDOW_MIN.height
+/** Room around the panel's largest size, for the backdrop. */
 const PANEL = { width: 560, height: 400 }
 const SETTINGS = { width: 1280, height: 900 }
 /** The desktop the transparent window floats over in each theme. */
@@ -124,6 +136,12 @@ const REFUSED_ROWS = [
   { ...TYPED, meta: { ...TYPED.meta, output: 'Error: Notes is not responding.' } },
 ]
 const TYPE_CARD = permission('ap-1', 'Tool: Type text in Notes', { tool_name: 'computer_type_text', input: { app: 'Notes', text: 'milk' } })
+/** A run whose next step a security rule refused, and its override card. */
+const OVERRIDE_ROWS = [asked('Let everyone write to the shared folder'), call('c1', 'computer_launch_app', { app: 'Terminal' }, true),
+  permission('ap-2', 'Tool: chmod -R 777 ~/Shared', {
+    deny_override_rule: 'local-destructive-chmod-777', deny_override_family: 'permissions',
+    deny_override_detail: 'Makes every file in the folder writable by anyone.', deny_override_command: 'chmod -R 777 ~/Shared',
+  })]
 
 const QUESTION = {
   slot: SLOT, ask_id: 'ask-1',
@@ -144,6 +162,8 @@ function installBridge(page, bridge) {
     const sizes = []
     window.__desktopAgentFixture = { presses, sizes, hidden: 0 }
     window.desktopAgentAPI = {
+      // This shell keeps the panel's top-left corner, as preload.js says.
+      pinsPanelOrigin: true,
       getConfig: async () => cfg.config,
       setConfig: async () => cfg.setConfigAnswer,
       onShortcut: cb => { presses.push(cb); return () => {} },
@@ -154,9 +174,7 @@ function installBridge(page, bridge) {
       setPanelSize: async size => { sizes.push(size); return true },
       getMicStatus: async () => cfg.mic,
       askMic: async () => cfg.askMic,
-      onShellStop: () => () => {},
-      onStopOtherVoice: () => () => {},
-      claimMic: () => {},
+      onShellStop: () => () => {}, onStopOtherVoice: () => () => {}, claimMic: () => {},
     }
     // The permissions card's readings and asks, as the shell's grant bridge answers them.
     window.computerUseGrantAPI = {
@@ -212,9 +230,9 @@ async function assertReportedSize(page) {
   const last = sizes.at(-1)
   const want = { width: Math.ceil(box.width), height: Math.ceil(box.height) }
   assert('the window takes the frame\'s size', last && last.width === want.width && last.height === want.height, JSON.stringify({ last, want }))
-  // The shell clamps a smaller mark up to 120x56 and centers it; nothing may
-  // need more than the window's largest size.
-  assert('fits the window\'s largest size', want.width <= 480 && want.height <= 360, JSON.stringify(want))
+  // The shell clamps a smaller face up to WINDOW_MIN and keeps the window's
+  // top-left corner; nothing may need more than the window's largest size.
+  assert('fits the window\'s largest size', want.width <= WINDOW_MAX.width && want.height <= WINDOW_MAX.height, JSON.stringify(want))
 }
 
 /** The surface has reached the size its face asks for and the face it left
@@ -299,17 +317,35 @@ async function openPanel(context, base, theme, scene) {
 
 /**
  * One panel frame: `act` drives the page into the state, `check` asserts it
- * once the surface has settled, before the shot.
+ * once the surface has settled, before the shot. A `moment` frame is a state
+ * that lasts a moment: its page runs on a clock of its own, held still
+ * (`freeze`, from the frame `inView` names) so `moment` reads it, the frame
+ * is checked and the shot shows it at the same instant; `check` gets what it
+ * read. `keepPointer` leaves the pointer where `act` put it.
  */
 async function panelFrame(context, base, theme, scene) {
-  const { page, ctl } = await openPanel(context, base, theme, scene)
+  const own = scene.moment ? await context.browser().newContext({ viewport: PANEL, deviceScaleFactor: 2, permissions: ['microphone'] }) : null
+  await own?.clock.install()
+  const { page, ctl } = await openPanel(own ?? context, base, theme, scene)
   if (scene.act) await scene.act(page, ctl)
+  if (scene.moment) {
+    await freeze(page, { inView: scene.inView })
+    const seen = await scene.moment(page)
+    await assertFrame(page, assert, scene.name)
+    await snapPanel(page, scene.name, theme)
+    await thaw(page)
+    await scene.check(page, seen)
+    await assertReportedSize(page)
+    await own.close()
+    return
+  }
   await surfaceSettled(page)
   await page.waitForTimeout(200)
   await scene.check(page)
+  await assertFrame(page, assert, scene.name)
   await assertReportedSize(page)
-  // The field is focused on a typing frame; move focus off so no ring hides text.
-  await page.mouse.move(0, PANEL.height - 1)
+  // The pointer goes off the panel, so no tooltip covers it.
+  if (!scene.keepPointer) await page.mouse.move(0, PANEL.height - 1)
   await snapPanel(page, scene.name, theme)
   await page.close()
 }
@@ -343,13 +379,21 @@ async function showQuestion(page, ctl) {
   ctl.push('question_card', QUESTION)
   await page.getByTestId('desktop-agent-question').getByText('Which note should I add it to?').waitFor({ timeout: 5_000 })
 }
-/** Ends the live run with *next* and waits for the mark it leaves. */
+/** Ends the live run with *next* and waits for the face it leaves. The State
+ *  goes again each second until that face shows: a push made before the
+ *  page's socket opened reaches no one. */
 async function endRun(page, ctl, next, ending) {
-  ctl.setState(next)
-  await page.locator(`[data-testid="desktop-agent-mark-face"][data-ending="${ending}"]`).waitFor({ timeout: 10_000 })
+  const face = page.locator(`[data-testid="desktop-agent-mark-face"][data-ending="${ending}"]`)
+  for (let tries = 0; tries < 10; tries += 1) {
+    ctl.setState(next)
+    if (await face.waitFor({ timeout: 1_000 }).then(() => true, () => false)) return
+  }
+  await face.waitFor({ timeout: 1_000 })
 }
 const marks = page => page.getByTestId('desktop-agent-step').evaluateAll(rows => rows.map(r => r.getAttribute('data-mark')))
 const chipText = page => page.getByTestId('desktop-agent-chip').innerText()
+/** The run's status line, which a screen reader hears. */
+const statusOf = page => page.getByTestId('desktop-agent-status').innerText()
 const captionText = page => page.getByTestId('desktop-agent-caption').innerText()
 const ghostMoodOf = page => page.getByTestId('desktop-agent-ghost').getAttribute('data-mood')
 /** Each step's words start at the same edge, whichever glyph stands before them. */
@@ -357,9 +401,18 @@ async function assertLabelsAligned(page) {
   const lefts = await page.getByTestId('desktop-agent-step').evaluateAll(rows => rows.map(r => Math.round(r.querySelector('[data-testid="desktop-agent-step-glyph"]').nextElementSibling.getBoundingClientRect().left)))
   assert('step words line up', new Set(lefts).size === 1, lefts.join())
 }
+/** Allow ends at the face's right edge, less the card's 8 pt padding, however wide the face. */
+async function assertAnswersAtRightEnd(page) {
+  const [allow, face] = await Promise.all(['desktop-agent-allow', 'desktop-agent-island'].map(id => page.getByTestId(id).boundingBox()))
+  const gap = face.x + face.width - (allow.x + allow.width)
+  assert('Allow at the face\'s right end', gap >= 0 && gap <= 9, JSON.stringify({ gap, face, allow }))
+}
+/** Stop is the danger-edged button, never a tinted glyph. */
 async function assertDangerStop(page) {
-  const stop = (await page.getByTestId('desktop-agent-stop').getAttribute('class')) || ''
-  assert('Stop is the danger button', stop.includes('busy-cue-danger') && !stop.includes('busy-cue-primary'), stop)
+  const stop = page.getByTestId('desktop-agent-stop').first()
+  const tone = (await stop.getAttribute('class')) || ''
+  assert('Stop is the danger-edged button', tone.split(' ').includes('border') && tone.split(' ').includes('text-danger') && !tone.split(' ').includes('bg-danger-subtle') && (await stop.evaluate(el => getComputedStyle(el).borderTopWidth)) !== '0px', tone)
+  assert('Stop in the slot', (await stop.getAttribute('data-desktop-agent-slot')) === 'stop')
 }
 
 /** The input switch names and shows the input a press switches to, and is never shown pressed. */
@@ -386,7 +439,7 @@ const PANEL_SCENES = [
     check: async page => {
       assert('the idle ghost', (await ghostMoodOf(page)) === 'idle')
       assert('the field shows', await page.getByTestId('desktop-agent-field').isVisible())
-      assert('one row', (await page.getByTestId('desktop-agent-island').boundingBox()).height <= 56)
+      assert('one row', (await page.getByTestId('desktop-agent-island').boundingBox()).height <= ROW_HEIGHT)
       await switchOffers(page, 'Switch to voice', 'mic')
     },
   },
@@ -408,7 +461,7 @@ const PANEL_SCENES = [
       const box = await island.boundingBox()
       const cardBox = await card.boundingBox()
       assert('the whole card shows', cardBox.y >= field.y + field.height && cardBox.y + cardBox.height <= box.y + box.height, JSON.stringify({ box, cardBox }))
-      assert('the island grows by the card only', box.height > 56 && box.height <= 56 + cardBox.height + 8, JSON.stringify({ box, cardBox }))
+      assert('the island grows by the card only', box.height > ROW_HEIGHT && box.height <= ROW_HEIGHT + cardBox.height + 8, JSON.stringify({ box, cardBox }))
     },
   },
   {
@@ -447,10 +500,12 @@ const PANEL_SCENES = [
     view0: 'pill',
     act: listen,
     check: async page => {
-      // While it listens, Stop listening, a stop sign, takes the switch's place.
+      // While it listens, Stop listening is a recorder's stop and its name: no slashed microphone, never the run's square.
       const stop = page.getByTestId('desktop-agent-stop-listening')
-      assert('Stop listening shows', (await stop.getAttribute('aria-label')) === 'Stop listening' && (await stop.locator('.lucide-circle-stop').count()) === 1)
-      assert('in the switch\'s place', (await page.getByTestId('desktop-agent-mode').count()) === 0)
+      assert('Stop listening shows, a recorder\'s stop with its name', (await stop.getAttribute('aria-label')) === 'Stop listening' && (await stop.innerText()).trim() === 'Stop listening' && (await stop.getAttribute('data-desktop-agent-slot')) === 'stop-listening' && (await stop.locator('[data-desktop-agent-glyph="circle-stop"]').count()) === 1 && (await page.locator('button .lucide-mic-off').count()) === 0 && (await stop.locator('.rounded-\\[2px\\]').count()) === 0)
+      assert('no input switch', (await page.getByTestId('desktop-agent-mode').count()) === 0)
+      assert('the level bars where the words will come', await page.getByTestId('desktop-agent-bars').isVisible())
+      assert('the listening ring', (await page.getByTestId('desktop-agent-ring').getAttribute('data-ring')) === 'listening')
       assert('the listening ghost', (await ghostMoodOf(page)) === 'listening')
       assert('still the pill', (await panelOf(page).getAttribute('data-view')) === 'pill')
     },
@@ -463,7 +518,7 @@ const PANEL_SCENES = [
     view0: 'mark',
     act: async page => { await page.getByTestId('desktop-agent-caption').waitFor({ timeout: 5_000 }) },
     check: async page => {
-      assert('chip reads Working', (await chipText(page)).includes('Working'), await chipText(page))
+      assert('the status line reads Working in Notes', (await statusOf(page)) === 'Working in Notes', await statusOf(page))
       assert('the working ghost', (await ghostMoodOf(page)) === 'working')
       assert('the newest step in the caption', (await captionText(page)).includes('Click in Notes'), await captionText(page))
       await assertDangerStop(page)
@@ -476,8 +531,14 @@ const PANEL_SCENES = [
     running: true,
     rows: [REQUEST, LAUNCHED, READ, CLICKING],
     view0: 'mark',
+    // The newest step's words come first; then the face reads Paused with the step.
+    act: async page => {
+      await page.getByTestId('desktop-agent-caption').waitFor({ timeout: 5_000 })
+      await page.getByTestId('desktop-agent-caption').waitFor({ state: 'detached', timeout: 10_000 })
+      await page.getByTestId('desktop-agent-chip-word').getByText('Paused').waitFor({ timeout: 5_000 })
+    },
     check: async page => {
-      assert('chip reads Paused', (await chipText(page)).includes('Paused'), await chipText(page))
+      assert('chip reads Paused with the step, every word in view', (await chipText(page)).replaceAll('\u00a0', ' ').includes('Paused · Click in Notes') && await page.getByTestId('desktop-agent-chip-word').evaluate(el => el.scrollHeight <= el.clientHeight + 0.5 && el.scrollWidth <= el.clientWidth + 0.5), await chipText(page))
       assert('the paused ghost', (await ghostMoodOf(page)) === 'paused')
       const chip = page.getByTestId('desktop-agent-chip')
       assert('Resume and Stop on the chip', await chip.getByTestId('desktop-agent-resume').isVisible() && await chip.getByTestId('desktop-agent-stop').isVisible())
@@ -494,8 +555,9 @@ const PANEL_SCENES = [
       const got = await marks(page)
       assert('returned steps checked, the last one current', got.join() === 'done,done,current', got.join())
       await assertLabelsAligned(page)
-      assert('the step running now heads it', (await page.getByTestId('desktop-agent-now').innerText()).includes('Click in Notes'))
-      assert('Pause shows', await page.getByTestId('desktop-agent-pause').isVisible())
+      assert('the status heads it', (await page.getByTestId('desktop-agent-now').innerText()).trim() === 'Working in Notes')
+      assert('the current step is the last row', (await page.getByTestId('desktop-agent-step').last().innerText()).includes('Click in Notes'))
+      assert('Pause and Stop with its word on the head row, none on a step', await page.getByTestId('desktop-agent-run-row').getByTestId('desktop-agent-pause').isVisible() && (await page.getByTestId('desktop-agent-feed').getByRole('button').count()) === 0 && (await page.getByTestId('desktop-agent-run-row').getByTestId('desktop-agent-stop-word').innerText()).trim() === 'Stop')
       await assertDangerStop(page)
       assert('the field to guide the run', await page.getByTestId('desktop-agent-field').isVisible())
     },
@@ -511,7 +573,7 @@ const PANEL_SCENES = [
       const got = await marks(page)
       assert('pause glyph on the last step', got.join() === 'done,done,paused', got.join())
       await assertLabelsAligned(page)
-      assert('Resume shows', await page.getByTestId('desktop-agent-resume').isVisible())
+      assert('Resume on the head row, none on a step', await page.getByTestId('desktop-agent-run-row').getByTestId('desktop-agent-resume').isVisible() && (await page.getByTestId('desktop-agent-feed').getByRole('button').count()) === 0)
       assert('screen reader hears Paused', (await page.getByTestId('desktop-agent-step').last().innerText()).includes('Paused'))
     },
   },
@@ -525,6 +587,7 @@ const PANEL_SCENES = [
       const card = page.getByTestId('desktop-agent-approval')
       assert('ordinary card', (await card.getAttribute('data-deny-override')) === 'false')
       assert('Deny and Allow', await page.getByTestId('desktop-agent-deny').isVisible() && await page.getByTestId('desktop-agent-allow').isVisible())
+      await assertAnswersAtRightEnd(page)
     },
   },
   {
@@ -536,29 +599,34 @@ const PANEL_SCENES = [
     routes: (path, route, method) => (path === `/api/chat/slots/${SLOT}/approve` && method === 'POST'
       ? json(route, { error: 'boom' }, 500).then(() => true) : false),
     act: async page => {
+      // Allow takes a press once the card has held still for ARM_MS.
+      await page.locator('[data-testid="desktop-agent-approval"][data-armed="true"]').waitFor({ timeout: 5_000 })
       await page.getByTestId('desktop-agent-allow').click()
       await page.getByTestId('desktop-agent-approval-error').waitFor({ timeout: 5_000 })
     },
     check: async page => {
       assert('card stays pending', await page.getByTestId('desktop-agent-approval').isVisible())
       assert('no hand-off', (await page.getByTestId('desktop-agent-approval-error').innerText()).includes('Ask the agent') === false)
+      await assertAnswersAtRightEnd(page)
     },
   },
   {
     name: 'panel-deny-override',
     state: agentState({ state: 'running', target_app: 'Terminal' }),
     running: true,
-    rows: [asked('Let everyone write to the shared folder'), call('c1', 'computer_launch_app', { app: 'Terminal' }, true),
-      permission('ap-2', 'Tool: chmod -R 777 ~/Shared', {
-        deny_override_rule: 'local-destructive-chmod-777', deny_override_family: 'permissions',
-        deny_override_detail: 'Makes every file in the folder writable by anyone.', deny_override_command: 'chmod -R 777 ~/Shared',
-      })],
+    rows: OVERRIDE_ROWS,
     view0: 'island',
     check: async page => {
       const card = page.getByTestId('desktop-agent-approval')
       assert('override card', (await card.getAttribute('data-deny-override')) === 'true')
       assert('no plain Allow', (await page.getByTestId('desktop-agent-allow').count()) === 0)
-      assert('warning names the command', (await card.innerText()).includes('chmod -R 777'))
+      assert('the command shows once, in its box: the title says what the rule protects', (await card.getByTestId('deny-override-command').innerText()).includes('chmod -R 777') && !(await card.getByTestId('desktop-agent-approval-request').innerText()).includes('chmod') && (await card.innerText()).split('chmod -R 777').length === 2)
+      assert('the warning is the alert', (await card.getByTestId('deny-override-warning').getAttribute('role')) === 'alert')
+      assert('the 340 pt card', Math.round((await card.boundingBox()).width) === WINDOW_MAX.width, JSON.stringify(await card.boundingBox()))
+      const trigger = card.getByTestId('deny-override-trigger')
+      const [deny, menu] = await Promise.all([card.getByTestId('desktop-agent-deny').boundingBox(), trigger.boundingBox()])
+      assert('Deny and Choose how to allow in one row', Math.abs(deny.y - menu.y) < 1 && deny.x < menu.x, JSON.stringify({ deny, menu }))
+      assert('the trigger only shows the scopes; the rule\'s Details collapsed', (await trigger.getAttribute('aria-expanded')) === 'false' && (await card.getByTestId('desktop-agent-approval-body').getByRole('button').count()) === 2 && (await card.getByTestId('deny-override-details').getAttribute('open')) === null)
     },
   },
   {
@@ -571,11 +639,11 @@ const PANEL_SCENES = [
     act: showQuestion,
     check: async page => {
       assert('the card opened the island', (await panelOf(page).getAttribute('data-view')) === 'island')
-      assert('options show', await page.getByTestId('desktop-agent-question').getByText('Groceries').isVisible())
-      // The answer buttons show without scrolling the card, above the field.
+      assert('options show, and what Dismiss does under them in one line', await page.getByTestId('desktop-agent-question').getByText('Groceries').isVisible() && await page.getByTestId('compact-question-dismiss-hint').evaluate(el => { const words = document.createRange(); words.selectNodeContents(el); return el.checkVisibility() && words.getClientRects().length === 1 }))
+      // The answer buttons show without scrolling the card, inside its face.
       const submit = await page.getByTestId('desktop-agent-question').getByRole('button', { name: 'Submit' }).boundingBox()
-      const field = await page.getByTestId('desktop-agent-field').boundingBox()
-      assert('Submit shows in full', submit && field && submit.y + submit.height <= field.y, JSON.stringify({ submit, field }))
+      const face = await page.getByTestId('desktop-agent-island').boundingBox()
+      assert('Submit shows in full', submit && face && submit.y + submit.height <= face.y + face.height, JSON.stringify({ submit, face }))
     },
   },
   {
@@ -591,7 +659,8 @@ const PANEL_SCENES = [
       await showQuestion(page, ctl)
       await page.getByTestId('desktop-agent-question').getByText('Groceries').click()
       await page.getByTestId('desktop-agent-stop').click()
-      await page.getByTestId('desktop-agent-now').getByText('Stopping').waitFor({ timeout: 5_000 })
+      // The card's face has no state words: the status line says Stopping.
+      await page.waitForFunction(() => document.querySelector('[data-testid="desktop-agent-status"]')?.textContent?.includes('Stopping'), null, { timeout: 5_000 })
     },
     check: async page => {
       const card = page.getByTestId('desktop-agent-question')
@@ -669,7 +738,8 @@ const PANEL_SCENES = [
     view0: 'mark',
     act: (page, ctl) => endRun(page, ctl, agentState({ state: 'idle', reason: 'done' }), 'done'),
     check: async page => {
-      assert('chip reads Done', (await chipText(page)).includes('Done'), await chipText(page))
+      assert('the status line reads Done', (await statusOf(page)) === 'Done', await statusOf(page))
+      assert('the check in the slot', (await page.getByTestId('desktop-agent-slot').getAttribute('data-desktop-agent-slot')) === 'done')
       assert('the done ghost', (await ghostMoodOf(page)) === 'done')
       assert('the reply in the caption', (await captionText(page)).includes('Groceries note'), await captionText(page))
       assert('no Stop once it ended', (await page.getByTestId('desktop-agent-stop').count()) === 0)
@@ -732,6 +802,7 @@ const PANEL_SCENES = [
     check: async page => {
       const link = page.getByTestId('desktop-agent-voice-settings')
       assert('a button the person can press', (await link.evaluate(el => el.tagName)) === 'BUTTON')
+      assert('the link on one line, as the panel has room for it', (await textLines(link)) === 1)
     },
   },
   {
@@ -748,8 +819,11 @@ const PANEL_SCENES = [
       await page.getByTestId('desktop-agent-field').blur()
     },
     check: async page => {
-      assert('the words stay in the field', (await page.getByTestId('desktop-agent-field').inputValue()) === 'Add milk to my groceries note')
+      const field = page.getByTestId('desktop-agent-field')
+      assert('the words stay in the field', (await field.inputValue()) === 'Add milk to my groceries note')
+      assert('the words show whole', await field.evaluate(el => el.scrollWidth <= el.clientWidth), JSON.stringify(await field.evaluate(el => [el.scrollWidth, el.clientWidth])))
       assert('no hand-off', (await page.getByTestId('desktop-agent-error').innerText()).includes('Ask the agent') === false)
+      assert('the error on one line, as the panel has room for it', (await textLines(page.getByTestId('desktop-agent-error'))) === 1)
       assert('under the pill', (await panelOf(page).getAttribute('data-view')) === 'pill')
     },
   },
@@ -787,16 +861,16 @@ const PANEL_SCENES = [
       ctl.push('chat_done', { slot: SLOT, ts: stamp })
       ctl.setState(agentState({ state: 'idle', reason: 'done' }, { speak_replies: true }))
       await viewIs(page, 'pill')
-      await page.locator('[data-testid="desktop-agent-stop-name"][data-shown="true"]').waitFor({ timeout: 10_000 })
-      // The stop has widened to show its name.
-      await page.waitForTimeout(400)
+      await page.locator('[data-testid="desktop-agent-stop-listening"][data-desktop-agent-slot="stop-reading"]').waitFor({ timeout: 10_000 })
+      await page.getByTestId('desktop-agent-speaking-words').waitFor({ timeout: 5_000 })
     },
     check: async page => {
       const stop = page.getByTestId('desktop-agent-stop-listening')
-      assert('the stop is Stop reading', (await stop.getAttribute('aria-label')) === 'Stop reading')
-      assert('its name shows next to its icon', (await stop.innerText()).trim() === 'Stop reading', await stop.innerText())
-      assert('wider than the icon alone', (await stop.boundingBox()).width > 40)
-      assert('Reading aloud in the field', (await page.getByTestId('desktop-agent-field').getAttribute('placeholder')) === 'Reading aloud')
+      assert('Stop reading: a recorder\'s stop with its name beside it', (await stop.getAttribute('aria-label')) === 'Stop reading' && (await stop.innerText()).trim() === 'Stop reading' && (await stop.locator('[data-desktop-agent-glyph="circle-stop"]').count()) === 1 && (await page.locator('button .lucide-volume-off, button .lucide-mic-off').count()) === 0, await stop.innerText())
+      assert('the chevron says the orb opens the run', await page.getByTestId('desktop-agent-voice-row').getByTestId('desktop-agent-open-cue').isVisible())
+      assert('the words Reading aloud, not the reply', (await page.getByTestId('desktop-agent-speaking-words').innerText()).trim() === 'Reading aloud')
+      assert('the reading-aloud ghost', (await ghostMoodOf(page)) === 'speaking')
+      assert('the speaking ring', (await page.getByTestId('desktop-agent-ring').getAttribute('data-ring')) === 'speaking')
       assert('still the pill', (await panelOf(page).getAttribute('data-view')) === 'pill')
     },
   },
@@ -823,12 +897,14 @@ const PANEL_SCENES = [
       await page.getByTestId('desktop-agent-run-row').getByTestId('desktop-agent-take-heard').waitFor({ timeout: 10_000 })
     },
     check: async page => {
-      const row = page.getByTestId('desktop-agent-run-row')
-      assert('Send and the kept words head the island', (await row.getByTestId('desktop-agent-take-heard').innerText()).trim() === 'Send “did you see the game”')
+      const take = page.getByTestId('desktop-agent-run-row').getByTestId('desktop-agent-take-heard')
+      const name = 'Send “did you see the game”'
+      assert('one Send with the kept words heads the island', (await take.getAttribute('aria-label')) === name && (await take.innerText()).trim() === name, await take.innerText())
+      assert('Not sent is its status, off the screen', (await page.getByTestId('desktop-agent-take-heard-held').getAttribute('role')) === 'status')
+      assert('the line that runs out under it', (await page.getByTestId('desktop-agent-take-heard-expiry').count()) === 1)
       await assertDangerStop(page)
       const stop = page.getByTestId('desktop-agent-stop-listening')
-      assert('Stop listening by the field', (await stop.getAttribute('aria-label')) === 'Stop listening')
-      assert('its name folded away', (await page.getByTestId('desktop-agent-stop-name').getAttribute('data-shown')) === 'false')
+      assert('Stop listening by the field, a recorder\'s stop with its name', (await stop.getAttribute('aria-label')) === 'Stop listening' && (await stop.innerText()).trim() === 'Stop listening' && (await stop.locator('[data-desktop-agent-glyph="circle-stop"]').count()) === 1, await stop.innerText())
     },
   },
 ]
@@ -1261,6 +1337,8 @@ async function recordPanel(browser, base, scene) {
   const started = Date.now()
   const { page, ctl } = await openPanel(context, base, 'light', scene)
   await surfaceSettled(page)
+  // Every frame from here on is read: the surface no wider than what it shows.
+  await watchFrames(page)
   const lead = (Date.now() - started) / 1000
   const hold = ms => page.waitForTimeout(ms)
   const settle = async ms => { await surfaceSettled(page); await hold(ms) }
@@ -1273,9 +1351,11 @@ async function recordPanel(browser, base, scene) {
 }
 
 /** Ends *rec*'s recording and writes it from its `lead` on as `<name>.webm`,
- *  and `<name>.mp4` when ffmpeg runs. */
+ *  and `<name>.mp4` when ffmpeg runs. Returns the frames it read. */
 async function saveVideo(rec, name) {
   const video = rec.page.video()
+  const frames = await assertFramesFollow(rec.page, assert, name)
+  console.log(`${name}: ${frames.frames} frames read, ${frames.fading} with an ending fading, the widest slack ${JSON.stringify(frames.worst)}, the faintest ghost ${JSON.stringify(frames.faintest)}`)
   await rec.page.close()
   await rec.context.close()
   const raw = await video.path()
@@ -1293,6 +1373,7 @@ async function saveVideo(rec, name) {
     console.log('no ffmpeg: the video keeps the page load and has no .mp4')
   }
   rmSync(rec.dir, { recursive: true, force: true })
+  return frames
 }
 
 /** The chat's POSTs a recorded run makes, each taken. */
@@ -1398,7 +1479,6 @@ const ASK_CALCULATOR = asked('open Calculator and work out 12 times 7')
 const OPENED = call('h1', 'computer_launch_app', { app: 'Calculator' }, true)
 const PRESSED = call('h2', 'computer_click', { app: 'Calculator', element: 4 }, true)
 const ANSWER = said('12 times 7 is 84. It is on the Calculator display.')
-const statusOf = page => page.getByTestId('desktop-agent-status').innerText()
 
 /**
  * A hands-free session, as a video. The shortcut opens listening; the speech
@@ -1442,7 +1522,7 @@ async function handsFreeVideo(browser, base) {
     ctl.push('chat_message', onSlot(row))
   }
   await settle(900)
-  assert('the run reads Working while the session listens', (await chipText(page)).includes('Working'))
+  assert('the run reads Working while the session listens', (await statusOf(page)) === 'Working in Calculator', await statusOf(page))
 
   // The run answers, and the session listens on in the pill.
   ctl.push('chat_chunk', { slot: SLOT, seq: 1, content: ANSWER.content })
@@ -1465,8 +1545,19 @@ async function handsFreeVideo(browser, base) {
   assert('listening closed', (await statusOf(page)) !== 'Listening')
   assert('still shown', (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 0)
   await settle(1600)
-  await saveVideo(rec, 'hands-free-panel')
+  const frames = await saveVideo(rec, 'hands-free-panel')
+  // The reply's ending, giving way to the listening face, was read.
+  assert('hands-free-panel: frames show the ending fading', frames.fading > 0, String(frames.fading))
 }
+
+/** Every panel frame: the faces above, then the orb's. */
+const ALL_PANEL_SCENES = [
+  ...PANEL_SCENES,
+  ...orbScenes({
+    assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKING, CLICKED, TYPE_CARD, OVERRIDE_ROWS, QUESTION, SLOT, onSlot,
+    panelOf, viewIs, ghostMoodOf, listen, sttOpened, speechPosts, endRun, REFUSED_ROWS, said,
+  }),
+]
 
 async function main() {
   const { srv, base } = await serveDist()
@@ -1478,12 +1569,12 @@ async function main() {
       const wanted = process.env.DA_SCENES.split(',')
       const panel = await browser.newContext({ viewport: PANEL, deviceScaleFactor: 2, permissions: ['microphone'] })
       for (const theme of ['light', 'dark']) {
-        for (const scene of PANEL_SCENES.filter(s => wanted.includes(s.name))) await panelFrame(panel, base, theme, scene)
+        for (const scene of ALL_PANEL_SCENES.filter(s => wanted.includes(s.name))) await panelFrame(panel, base, theme, scene)
       }
     } else if (process.env.DA_ONLY !== 'hands-free') {
       const panel = await browser.newContext({ viewport: PANEL, deviceScaleFactor: 2, permissions: ['microphone'] })
       for (const theme of ['light', 'dark']) {
-        for (const scene of PANEL_SCENES) await panelFrame(panel, base, theme, scene)
+        for (const scene of ALL_PANEL_SCENES) await panelFrame(panel, base, theme, scene)
       }
       const settings = await browser.newContext({ viewport: SETTINGS, deviceScaleFactor: 2 })
       for (const theme of ['light', 'dark']) {

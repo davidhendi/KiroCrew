@@ -2494,6 +2494,7 @@
     "questionCard": {
       "custom_answer": "Custom answer",
       "dismiss": "Dismiss",
+      "dismiss_hint_short": "Dismiss: the run goes on without an answer.",
       "dismiss_question_without_answering": "Dismiss question without answering",
       "n_still_unanswered": "{{count}} still unanswered",
       "next": "Next",
@@ -10425,7 +10426,8 @@
       "stop_listening": "Stop listening",
       "stop_voice": "Stop reading",
       "listening_ended": "Listening stopped",
-      "status_speaking": "Reading aloud"
+      "status_speaking": "Reading aloud",
+      "voice_failed": "Voice failed"
     },
     "step": {
       "an_app": "an app",

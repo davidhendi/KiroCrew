@@ -56,7 +56,7 @@ describe('desktop agent panel: the Ask app', () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
-    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: false, listening: true }))
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: false, listening: true })))
     act(() => summon())
     expect(fx.stopVoice).not.toHaveBeenCalled()
     expect(api.summonDesktopAgent).toHaveBeenCalledTimes(1)

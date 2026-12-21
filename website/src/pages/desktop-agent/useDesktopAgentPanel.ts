@@ -64,6 +64,8 @@
  * - An approval card shows only while the gateway can still hold it: a Stop
  *   the person made rejected it, and a run that ended waits on nothing, so the
  *   chat's own row is settled then, as an `approval_resolved` frame would.
+ * - Every state report carries the menu bar item's face (`tray`), which the
+ *   page rules (`orbRuling.ts` `trayFace`) and sets with `setTray`.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -87,6 +89,7 @@ import { answerRestoredNotice } from '../../utils/questionAnswers'
 import { stopSpeaking } from '../chat/speakReply'
 import { speakRepliesOf } from '../../lib/autoSpeakSlots'
 import { desktopAgentFeed, type DesktopAgentFeed } from './desktopAgentSteps'
+import type { TrayFace } from './orbRuling'
 import { useHandsFreeSession } from './useHandsFreeSession'
 import { afterFieldText } from './handsFree'
 import { i18nT } from '../../i18n/t'
@@ -282,7 +285,10 @@ export function useDesktopAgentPanel() {
       window.removeEventListener('pageshow', unpark)
     }
   }, [])
-  const [sending, setSending] = useState(false)
+  /** The words of a send still on its way, or empty: the Sending face shows
+   *  them beside Stop until the send is answered. */
+  const [sendingWords, setSendingWords] = useState('')
+  const sending = sendingWords !== ''
   const sendingRef = useRef(false)
   const [error, setError] = useState('')
   /** The hands-free session closed because its capture would not start
@@ -424,6 +430,9 @@ export function useDesktopAgentPanel() {
   liveRef.current = live
   const listeningRef = useRef(listening)
   listeningRef.current = listening
+  /** The menu bar item's face, as the page rules it (`orbRuling.ts`
+   *  `trayFace`): sent with every state report. */
+  const [tray, setTray] = useState<TrayFace>('rest')
   const capturingRef = useRef(capturing)
   capturingRef.current = capturing
   const modeRef = useRef(mode)
@@ -530,7 +539,7 @@ export function useDesktopAgentPanel() {
     }
     if (!opts?.keepCapture) disarmForSend()
     sendingRef.current = true
-    setSending(true)
+    setSendingWords(message)
     setError('')
     setUnconfirmed(false)
     setMicBlocked(false)
@@ -689,7 +698,7 @@ export function useDesktopAgentPanel() {
       setError(i18nT('desktopAgent.panel.send_failed'))
     } finally {
       sendingRef.current = false
-      setSending(false)
+      setSendingWords('')
     }
   }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, stop, lateSendVerdict, summonNow, sessionOpen])
   /** Steer *message* into the desktop chat's running turn: the person guiding
@@ -952,13 +961,14 @@ export function useDesktopAgentPanel() {
   useEffect(() => bridge?.onShellStop(stopLocally), [bridge, stopLocally])
   useEffect(() => bridge?.onPanelHidden?.(onPanelHidden), [bridge, onPanelHidden])
 
-  // What the panel is doing, for the tray Stop item and the shortcut's meaning.
-  // A send reports live itself first, for the shell's answer (`shellTookLive`);
-  // this report follows every change behind it in the shell's queue, so the
-  // shell ends on the panel's own state once that send is over.
+  // What the panel is doing, for the tray Stop item, the shortcut's meaning
+  // and the menu bar item's face. A send reports live itself first, for the
+  // shell's answer (`shellTookLive`); this report follows every change behind
+  // it in the shell's queue, so the shell ends on the panel's own state once
+  // that send is over.
   useEffect(() => {
-    void Promise.resolve(bridge?.reportState({ live, listening })).catch(() => false)
-  }, [bridge, live, listening])
+    void Promise.resolve(bridge?.reportState({ live, listening, tray })).catch(() => false)
+  }, [bridge, live, listening, tray])
 
   // Command+D, inside the panel only.
   useEffect(() => {
@@ -1023,9 +1033,12 @@ export function useDesktopAgentPanel() {
     listening,
     speaking,
     sending,
+    sendingWords,
     stopping,
     cardsOpen,
     summons,
+    tray,
+    setTray,
     mode,
     toggleMode,
     stopListening,
@@ -1045,6 +1058,7 @@ export function useDesktopAgentPanel() {
     chatFailure: own.failure,
     retryChat: own.retry,
     fieldRef,
+    focusField,
     submit,
     answerQuestion,
     restoreAnswer,

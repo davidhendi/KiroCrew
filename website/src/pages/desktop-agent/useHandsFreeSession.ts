@@ -51,6 +51,9 @@
  *   pulses once, and a press on it in that time takes them (`takeHeard`). Words
  *   a send gives back (`handBack`) join the field at once, or at the end of the
  *   utterance in progress.
+ * - For the session's face it gives the microphone's level (`level`) and
+ *   whether speech is coming in now (`hearing`); both are empty while no
+ *   session is open.
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { api } from '../../api/client'
@@ -73,6 +76,7 @@ import {
   ROLL_LATEST_MS,
   SESSION_IDLE_MS,
   SOUND_WITHOUT_WORDS_MS,
+  SPEECH_ONSET_LEVEL,
   SpeechStart,
   tokens,
   voiceAt,
@@ -708,7 +712,13 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   const isOpen = useCallback(() => openRef.current, [])
 
-  return { open, isOpen, openSession, close, onEndpoint, handBack, takeHeard, escape, draft, holding, heard: heardWords, pulse, sameSession }
+  // What the session's face shows: the microphone's level (0 to 1) for the
+  // level bars and the ring, and whether speech is coming in now (a sound at
+  // the speech level, or words).
+  const shownLevel = open ? level : 0
+  const hearing = open && (level >= SPEECH_ONSET_LEVEL || partial.trim() !== '')
+
+  return { open, isOpen, openSession, close, onEndpoint, handBack, takeHeard, escape, draft, holding, heard: heardWords, pulse, sameSession, level: shownLevel, hearing }
 }
 
 export type HandsFreeSession = ReturnType<typeof useHandsFreeSession>

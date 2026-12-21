@@ -63,23 +63,30 @@ export function denyOverrideSessionLabel(family: string | undefined): string {
  *  each menu row, so no line here restates one scope. `role="alert"` so a screen
  *  reader announces it with the card, since it is the reason the card asks at
  *  all. Placed under the buttons so the menu, which opens upward, never covers
- *  it while the person chooses. */
-export function DenyOverrideWarning({ rule, family, detail, command }: { rule: string; family?: string; detail?: string; command?: string }) {
+ *  it while the person chooses.
+ *
+ *  `compact` is the desktop agent panel's card, whose title already says what
+ *  the rule protects: the lines start at `It has not run.`, the command's box
+ *  has no visible label (its region keeps the name) and is capped at 96 pt.
+ *  `className` places the lines in the card that holds them. */
+export function DenyOverrideWarning({ rule, family, detail, command, compact = false, className = 'px-3.5 pb-2.5 -mt-1' }: { rule: string; family?: string; detail?: string; command?: string; compact?: boolean; className?: string }) {
   return (
-    <OverrideScrollBox role="alert" data-testid="deny-override-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
-      <div className="flex items-start gap-1.5 font-medium text-warn">
-        <ShieldAlert size={12} className="shrink-0 mt-[3px]" />
-        <span className="min-w-0 break-words" data-testid="deny-override-protects">{denyOverrideFamilyLine(family)}</span>
-      </div>
-      <p className="mt-0.5 break-words">{i18nT('components.denyOverride.not_run')}</p>
+    <OverrideScrollBox role="alert" data-testid="deny-override-warning" className={`${className} text-[12px] text-text select-text`}>
+      {!compact && (
+        <div className="flex items-start gap-1.5 font-medium text-warn">
+          <ShieldAlert size={12} className="shrink-0 mt-[3px]" />
+          <span className="min-w-0 break-words" data-testid="deny-override-protects">{denyOverrideFamilyLine(family)}</span>
+        </div>
+      )}
+      <p className={compact ? 'break-words text-warn-text' : 'mt-0.5 break-words'}>{i18nT('components.denyOverride.not_run')}</p>
       {command && (
         <div className="mt-1" data-testid="deny-override-command">
-          <span className="text-muted">{i18nT('components.denyOverride.command_label')}</span>
+          {!compact && <span className="text-muted">{i18nT('components.denyOverride.command_label')}</span>}
           {/* Bounded and scrollable: a long command must not push the card's
               buttons out of the pane. The whole command stays readable, and
               the tab stop lets a keyboard user scroll it. */}
           {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command. */}
-          <code tabIndex={0} role="region" aria-label={i18nT('components.denyOverride.command_label')} className="mt-0.5 block max-h-[30vh] overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-bg-hover px-2 py-1 font-mono text-[12px]">{showInvisible(command)}</code>
+          <code tabIndex={0} role="region" aria-label={i18nT('components.denyOverride.command_label')} className={`${compact ? 'max-h-24' : 'mt-0.5 max-h-[30vh]'} block overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-bg-hover px-2 py-1 font-mono text-[12px]`}>{showInvisible(command)}</code>
         </div>
       )}
       <details className="mt-1 text-muted" data-testid="deny-override-details">

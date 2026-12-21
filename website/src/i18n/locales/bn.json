@@ -5477,6 +5477,7 @@
       "custom_answer": "কাস্টম উত্তর",
       "dismiss": "খারিজ করুন",
       "dismiss_hint": "প্রশ্নটি বাতিল করলে এজেন্ট উত্তরের জন্য অপেক্ষা করা বন্ধ করবে।",
+      "dismiss_hint_short": "খারিজ করুন: উত্তর ছাড়াই কাজ চলতে থাকবে।",
       "dismiss_question_without_answering": "উত্তর না দিয়ে প্রশ্নটি খারিজ করুন",
       "n_still_unanswered": "{{count}}টি অনুত্তরিত",
       "next": "পরবর্তী",
@@ -23433,7 +23434,8 @@
       "stop_listening": "শোনা বন্ধ করো",
       "stop_voice": "পড়ে শোনানো থামাও",
       "listening_ended": "শোনা থেমে গেছে",
-      "status_speaking": "পড়ে শোনানো হচ্ছে"
+      "status_speaking": "পড়ে শোনানো হচ্ছে",
+      "voice_failed": "ভয়েস ইনপুট কাজ করেনি"
     },
     "step": {
       "an_app": "একটি অ্যাপ",

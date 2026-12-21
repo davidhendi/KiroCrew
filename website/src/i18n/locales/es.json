@@ -5577,6 +5577,7 @@
       "custom_answer": "Respuesta personalizada",
       "dismiss": "Descartar",
       "dismiss_hint": "Descartar la pregunta hace que el agente deje de esperar una respuesta.",
+      "dismiss_hint_short": "Descartar: la ejecución sigue sin respuesta.",
       "dismiss_question_without_answering": "Descartar la pregunta sin responder",
       "n_still_unanswered": "{{count}} sin responder",
       "next": "Siguiente",
@@ -23964,7 +23965,8 @@
       "stop_listening": "Dejar de escuchar",
       "stop_voice": "Dejar de leer",
       "listening_ended": "Se dejó de escuchar",
-      "status_speaking": "Leyendo en voz alta"
+      "status_speaking": "Leyendo en voz alta",
+      "voice_failed": "Falló la entrada de voz"
     },
     "step": {
       "an_app": "una app",

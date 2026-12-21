@@ -11,6 +11,7 @@
  * engine does. With STT off it opens its setup state and records nothing, as
  * the real `startVoice` does.
  */
+import type { ReactNode } from 'react'
 import { expect, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
@@ -143,6 +144,14 @@ vi.mock('../components/chat-input/approval', async () => {
     }),
   }
 })
+// A card's arm takes every press at once on these pages; the card tests
+// (`DesktopAgentApproval.test.tsx`, `PendingQuestionCard.compact.test.tsx`)
+// hold it to its time.
+vi.mock('../components/pressArm', () => ({
+  ARMING_OPACITY: 0.45,
+  usePressArm: ({ ms }: { ms: number }) => ({ ref: () => {}, ready: () => true, armed: true, round: 0, ms }),
+  ArmFade: ({ children }: { children: ReactNode }) => <>{children}</>,
+}))
 vi.mock('../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <div>{content}</div>,
 }))
@@ -184,11 +193,13 @@ export const calls: string[] = []
 /** The chat's answer to a send unless a test says otherwise: dispatched. */
 export const sendDispatched = async () => { calls.push('sendTurn'); return { status: 'dispatched', body: {} } }
 
-export type Report = { live: boolean; listening: boolean }
+export type Report = { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace }
 
 /** The shell's answer to each state report: by default it takes every one. */
 export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerReport: (state: Report) => Promise<boolean> = async () => true) {
   bridge = {
+    // This shell keeps the panel's top-left corner (preload.js).
+    pinsPanelOrigin: true,
     getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
     openAskApp: vi.fn(async () => true),
@@ -225,7 +236,7 @@ export const escape = () => press({ key: 'Escape', code: 'Escape' })
 export const commandD = () => press({ key: 'd', code: 'KeyD', metaKey: true })
 /** The panel has its State. */
 export const ready = () => waitFor(() => expect(panel()).toHaveAttribute('data-ready', 'true'))
-/** The face the panel shows: `pill`, `mark` or `island`. */
+/** The face the panel shows: `orb`, `pill`, `mark` or `island`. */
 export const viewIs = (view: string) => waitFor(() => expect(panel()).toHaveAttribute('data-view', view))
 /** A primary press and release on *el* and no `click`, as when the browser drops it. */
 export const pressOn = (el: Element) => { fireEvent.pointerDown(el, { pointerId: 1, button: 0 }); fireEvent.pointerUp(el, { pointerId: 1, button: 0 }) }

@@ -5377,6 +5377,7 @@
       "custom_answer": "カスタム回答",
       "dismiss": "却下",
       "dismiss_hint": "質問を却下すると、エージェントは回答を待つのをやめます。",
+      "dismiss_hint_short": "却下すると、回答なしで実行が続きます。",
       "dismiss_question_without_answering": "質問に答えずに却下",
       "n_still_unanswered": "未回答 {{count}} 件",
       "next": "次へ",
@@ -22902,7 +22903,8 @@
       "stop_listening": "聞き取りを停止",
       "stop_voice": "読み上げを停止",
       "listening_ended": "聞き取りを停止しました",
-      "status_speaking": "読み上げ中"
+      "status_speaking": "読み上げ中",
+      "voice_failed": "音声入力に失敗しました"
     },
     "step": {
       "an_app": "アプリ",
