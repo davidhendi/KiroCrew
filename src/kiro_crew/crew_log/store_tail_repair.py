@@ -11,11 +11,13 @@ that would have to judge content declines and says why (``_refuse_content_repair
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.crew_log.errors import CrewLogError, IndeterminateAppend
 from kiro_crew.crew_log.schema import (
     KIND_SESSION,
     MAX_ENTRY_BYTES,
@@ -23,9 +25,20 @@ from kiro_crew.crew_log.schema import (
     require_entry_line,
     serialize,
 )
-from kiro_crew.crew_log.store_paths import _lock_path, _open_lock, logger
-from kiro_crew.crew_log.store_segment_reads import _parses_to_object, _scan_tail
-from kiro_crew.crew_log.store_segment_writes import _append_line, _truncate
+from kiro_crew.crew_log.store_paths import (
+    _lock_path,
+    _open_lock,
+    _segment_first_seq,
+    logger,
+    newest_nonempty_segment,
+    segment_path_for,
+)
+from kiro_crew.crew_log.store_segment_reads import (
+    _check_segment_provenance,
+    _parses_to_object,
+    _scan_tail,
+)
+from kiro_crew.crew_log.store_segment_writes import _append_line, _settle_residue, _truncate
 from kiro_crew.jsonl_util import UnreadableRecord, strict_raw_records
 
 
@@ -172,8 +185,30 @@ class _OpenTail:
     children: tuple[dict[str, Any], ...] = ()
 
 
+def _walk_records(paths: "list[Path]") -> "Generator[tuple[int, bytes], None, None]":
+    """``(index, raw)`` for each segment of *paths* in order, one file open at a time."""
+    for each in paths:
+        with open(each, "rb") as source:
+            yield from enumerate(strict_raw_records(source, each, cap=MAX_ENTRY_BYTES))
+
+
+def _segments_through(path: Path) -> list[Path]:
+    """The segments whose entries repair folds, oldest first."""
+    first = _segment_first_seq(path)
+    earlier = (
+        []
+        if first is None
+        else sorted(
+            (seq, child)
+            for child in path.parent.iterdir()
+            if (seq := _segment_first_seq(child)) is not None and seq < first
+        )
+    )
+    return [child for _seq, child in earlier] + [path]
+
+
 def _open_tail(
-    path: Path, *, child_gone: "Callable[[str], bool] | None" = None
+    paths: list[Path], *, child_gone: "Callable[[str], bool] | None" = None
 ) -> "tuple[_OpenTail | None, str | None]":
     """The unbalanced tail and why a repair fold skipped a record, if it did.
 
@@ -217,14 +252,18 @@ def _open_tail(
     children: dict[str, dict[str, Any]] = {}
     skipped: str | None = None
     try:
-        with open(path, "rb") as source:
-            for index, raw in enumerate(strict_raw_records(source, path, cap=MAX_ENTRY_BYTES)):
+        with closing(_walk_records(paths)) as records:
+            for index, raw in records:
                 if index == 0:
                     continue
                 entry, reason = _classify_record(raw, index)
                 if entry is None:
                     skipped = skipped or reason
                     continue
+                if index == 1 and last_walked and entry.seq != last_walked + 1:
+                    return None, skipped or (
+                        f"segment starts at seq {entry.seq} after seq {last_walked}"
+                    )
                 if entry.seq <= last_walked:
                     # A non-advancing seq is damage the append-only writer cannot
                     # produce (the same verdict ``iter_from`` and ``advance`` give
@@ -445,8 +484,32 @@ def _close_interrupted_tail(
     if kind != KIND_SESSION:
         return 0
     with _open_lock(_lock_path(kind, unit_id)):
+        # Another handle may have started a new segment since the caller chose *path*;
+        # the closers must follow the newest one or they reuse its seqs.
+        path = newest_nonempty_segment(path.parent) or path
+        if _settle_residue(path):
+            path = newest_nonempty_segment(path.parent) or path
         tail = _scan_tail(path)
+        target = segment_path_for(path.parent, tail.last_seq + 1)
+        try:
+            _settle_residue(target)
+        except (IndeterminateAppend, OSError) as exc:
+            logger.warning(
+                "not repairing session log %r: pending rollback of %s: %s",
+                unit_id,
+                target.name,
+                exc,
+            )
+            return 0
         if tail.empty:
+            return 0
+        paths = _segments_through(path)
+        try:
+            version = _check_segment_provenance(path, kind=kind, unit_id=unit_id, version=None)
+            for earlier in paths[:-1]:
+                _check_segment_provenance(earlier, kind=kind, unit_id=unit_id, version=version)
+        except CrewLogError as exc:
+            logger.warning("session log %r: not repairing an interrupted turn -- %s", unit_id, exc)
             return 0
         if tail.torn_offset is not None:
             _truncate(path, tail.torn_offset)
@@ -454,7 +517,7 @@ def _close_interrupted_tail(
         # Check the fold before any content-aware repair. A damaged completion can
         # look exactly like an open turn once the ordinary reader skips it, and a
         # closer appended from that fold would state an outcome no writer observed.
-        opened, skipped = _open_tail(path, child_gone=child_gone)
+        opened, skipped = _open_tail(paths, child_gone=child_gone)
         if skipped is not None:
             _refuse_content_repair(unit_id, skipped)
             return 0
@@ -474,7 +537,7 @@ def _close_interrupted_tail(
                 first_seq,
                 last_seq,
             )
-            opened, skipped = _open_tail(path, child_gone=child_gone)
+            opened, skipped = _open_tail(paths, child_gone=child_gone)
             if skipped is not None:
                 _refuse_content_repair(unit_id, skipped)
                 return 0

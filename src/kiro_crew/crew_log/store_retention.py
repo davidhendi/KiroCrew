@@ -33,6 +33,7 @@ from kiro_crew.crew_log.store_paths import _checked_crew_log_root, _segment_firs
 from kiro_crew.crew_log.store_removal import REMOVE_FAILED, REMOVE_REMOVED, _is_held, remove_unit
 from kiro_crew.crew_log.store_segment_reads import (
     _TAIL_WINDOW,
+    _check_directory_provenance,
     _parses_to_object,
     _read_header_line,
     _scan_tail,
@@ -429,7 +430,10 @@ def _expired_unit(
         return None, None, None
     if tail.empty or tail.torn_offset is not None:
         return None, None, None
-    closed = _last_lifecycle_entry(tail)
+    try:
+        closed = _last_lifecycle_across([child for _first, child in segments], tail)
+    except (OSError, ValueError):
+        return None, None, None
     if closed is None or closed.type != _TYPE_SESSION_CLOSED:
         return None, None, None
     if not _is_terminal_close(closed):
@@ -471,15 +475,55 @@ def _newest_close(directory: Path, *, strict: bool = False) -> "Entry | None":
         ]
         if not segments:
             return None
-        tail = _scan_tail(max(segments, key=lambda pair: pair[0])[1])
+        segments.sort(key=lambda pair: pair[0])
+        tail = _scan_tail(segments[-1][1])
+        if tail.empty:
+            return None
+        closed = _last_lifecycle_across([child for _first, child in segments], tail)
     except (OSError, ValueError):
         if strict:
             raise
         return None
-    if tail.empty:
-        return None
-    closed = _last_lifecycle_entry(tail)
     return closed if closed is not None and closed.type == _TYPE_SESSION_CLOSED else None
+
+
+def _last_lifecycle_across(segments: "list[Path]", tail: _Tail) -> "Entry | None":
+    """The newest lifecycle entry of a unit whose newest segment's tail is *tail*.
+
+    *segments* are the unit's segments, oldest first, the last being the one *tail*
+    was read from. A unit that rolled holds its last open or close in an earlier
+    segment when everything written since is neither, and answering from the newest
+    segment alone would read that unit as open for good. The walk goes back one
+    segment only while the window just read reached the start of its file, so a
+    window that cut off a busy segment's older lines still answers "not found"
+    rather than guess.
+    """
+    entry = _last_lifecycle_entry(tail)
+    later = segments[-1]
+    if entry is not None and len(segments) > 1:
+        try:
+            _check_directory_provenance([segments[0], later], identity_only=True)
+        except CrewLogError:
+            return None
+    for earlier in reversed(segments[:-1]):
+        if entry is not None or not tail.at_start:
+            break
+        # An unreadable record could be a reopen after the earlier close.
+        if any(
+            line.strip() and Entry.from_dict(_parses_to_object(line)) is None
+            for line in tail.window.split(b"\n")[1:]
+        ):
+            return None
+        try:
+            _check_directory_provenance(list(dict.fromkeys((segments[0], earlier, later))))
+        except CrewLogError:
+            return None
+        tail = _scan_tail(earlier)
+        if tail.last_seq + 1 != _segment_first_seq(later):
+            return None
+        later = earlier
+        entry = None if tail.empty else _last_lifecycle_entry(tail)
+    return entry
 
 
 def _last_lifecycle_entry(tail: _Tail) -> "Entry | None":

@@ -17,7 +17,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES, Entry
+from kiro_crew.crew_log.errors import CODE_BAD_SEGMENT, CrewLogError
+from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES, Entry, parse_header
+from kiro_crew.crew_log.store_paths import _segment_first_seq
 from kiro_crew.jsonl_util import (
     UnreadableRecord,
     bounded_raw_records_with_offsets,
@@ -193,7 +195,31 @@ def _anchor_exists(path: Path, seq: int, tail: _Tail) -> bool:
 
     An append that passes no ``thread`` never calls this, so the bounded-tail
     cost of the ordinary write path is unchanged.
+
+    An anchor BELOW *path*'s first seq is in an earlier segment of a rolled log: the
+    segment holding it is the newest one that starts at or below it, and is scanned
+    up to the anchor the same way.
     """
+    first = _segment_first_seq(path)
+    if first is not None and seq < first:
+        holders = [
+            (start, child)
+            for child in path.parent.iterdir()
+            if (start := _segment_first_seq(child)) is not None and start <= seq
+        ]
+        if not holders:
+            return False
+        older = max(holders, key=lambda pair: pair[0])[1]
+        try:
+            _check_directory_provenance([older, path])
+        except CrewLogError:
+            return False
+        for entry in _iter_entries(older):
+            if entry.seq == seq:
+                return True
+            if entry.seq > seq:
+                return False
+        return False
     segments = tail.window.split(b"\n")
     if not tail.at_start:
         segments = segments[1:]
@@ -509,3 +535,57 @@ def _read_first_entry_seq(path: Path) -> int | None:
     parsed = _parses_to_object(raw)
     entry = None if parsed is None else Entry.from_dict(parsed)
     return None if entry is None else entry.seq
+
+
+def _check_segment_identity(path: Path, *, kind: str, unit_id: str, version: int | None) -> int:
+    """Check the segment header, returning its schema version."""
+    raw_header = _read_header_line(path)
+    parsed_header = None if not raw_header else _parses_to_object(raw_header)
+    try:
+        segment_header = parse_header(
+            parsed_header,
+            kind=kind,
+            unit_id=unit_id,
+        )
+    except CrewLogError as exc:
+        raise CrewLogError(
+            f"segment {path.name} has an invalid header: {exc}",
+            code=CODE_BAD_SEGMENT,
+            field=exc.field,
+        ) from exc
+    if version is not None and segment_header.version != version:
+        raise CrewLogError(
+            f"segment {path.name} has schema version {segment_header.version}, "
+            f"but this crew log uses {version}",
+            code=CODE_BAD_SEGMENT,
+            field="version",
+        )
+
+    return segment_header.version
+
+
+def _check_segment_provenance(path: Path, *, kind: str, unit_id: str, version: int | None) -> int:
+    """Check the segment identity and first seq, returning its schema version."""
+    segment_version = _check_segment_identity(path, kind=kind, unit_id=unit_id, version=version)
+    declared_first = _segment_first_seq(path)
+    actual_first = _read_first_entry_seq(path)
+    if actual_first is not None and actual_first != declared_first:
+        raise CrewLogError(
+            f"segment {path.name} declares first seq {declared_first} in its filename, "
+            f"but its first entry is seq {actual_first}",
+            code=CODE_BAD_SEGMENT,
+            field="seq",
+        )
+    return segment_version
+
+
+def _check_directory_provenance(segments: list[Path], *, identity_only: bool = False) -> None:
+    """Check the listed segments against the oldest one's header (oldest first)."""
+    raw = _parses_to_object(_read_header_line(segments[0]) or b"") or {}
+    kind, unit_id = raw.get("type"), raw.get("id")
+    if not isinstance(kind, str) or not isinstance(unit_id, str) or not unit_id:
+        raise CrewLogError("segment header lacks a unit identity", code=CODE_BAD_SEGMENT)
+    header = parse_header(raw, kind=kind, unit_id=unit_id)
+    check = _check_segment_identity if identity_only else _check_segment_provenance
+    for path in segments:
+        check(path, kind=header.kind, unit_id=header.id, version=header.version)

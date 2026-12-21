@@ -79,8 +79,8 @@ SEGMENT_OPENERS: "dict[str, dict[str, str]]" = {
     "crew_log/store_tail_repair.py": {
         "_orphan_chunk_offset": "UNCOUNTED whole newest segment on open(repair=True); "
         "should resume from a savepoint through iter_from",
-        "_open_tail": "UNCOUNTED whole newest segment on open(repair=True); "
-        "should resume from a savepoint through iter_from",
+        "_walk_records": "UNCOUNTED every segment, oldest first, on open(repair=True), "
+        "the fold under _open_tail; should resume from a savepoint through iter_from",
     },
     "crew_log/store_retention.py": {
         "find_spawned_entries": "UNCOUNTED whole unit; the session-tree watermark PR "

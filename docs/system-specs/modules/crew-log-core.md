@@ -533,7 +533,7 @@ A failing write ROLLS ITSELF BACK. Bytes reach the file before the fsync runs, s
 
 That truncation is not a second exception to the never-rewrite rule. The bytes removed are the caller's own failed append, so the file is restored to a state a reader could already have seen rather than edited; it is the torn-tail rule applied at the moment the tear happens instead of at the next open. It is safe against a concurrent writer because the append lock is held across the write and its rollback, so no other handle's entries can lie inside the range.
 
-Readers get the matching guarantee: an append still inside its fsync is never yielded. A read bounds the newest segment at its durable end, its size measured under the append lock (`CrewLog._durable_end`), so a line another handle is still writing, or may still roll back, lies past where the read stops; `open` re-reads the tail under the same lock (`_settle_tail`). `test_crew_log_core_damage.py::test_an_open_does_not_see_an_append_whose_fsync_has_not_returned` pins it.
+Readers get the matching guarantee: an append still inside its fsync is never yielded. A read lists the segments and measures the newest segment's durable end under one append lock (`CrewLog._durable_segments`), so a line another handle is still writing, or may still roll back, lies past where the read stops; `open` re-reads the tail under the same lock (`_settle_tail`). `test_crew_log_core_damage.py::test_an_open_does_not_see_an_append_whose_fsync_has_not_returned` pins it.
 
 If the rollback ALSO fails -- likely, since whatever broke the write is often still broken -- the file may hold bytes no entry claims, and `IndeterminateAppend` reports exactly that. The residue is an unterminated or unparseable tail, which is the shape the next `open` truncates, so the recovery already exists; the distinct type is so a caller can tell "nothing happened" from "something may have".
 
@@ -567,7 +567,7 @@ Every closer reuses the LAST REAL entry's `time`. A closer describes what happen
 
 This is still append-only -- nothing is rewritten and `seq` continues -- so a reader that already folded the file sees only new lines. It is scoped to the SESSION kind, whose turn lifecycle these types belong to, and to the OPEN turn: an unmatched call inside a turn that did complete is a different anomaly, and inventing a result for it would be the reader editing history it was not asked about. Best-effort, like the torn-tail repair: a closer that cannot be written leaves the tail open, which is the state every reader already tolerates.
 
-**A content-aware repair reads with the abort posture, because its result decides whether history is added.** The ordinary reader skips a malformed interior line so one damaged line cannot hide the history in front of it, and that is the wrong tolerance here: a turn whose real `turn/completed` is byte-damaged reads as still open once the line is skipped, and a closer appended from that fold states an outcome no writer observed -- permanently, since later folds skip the damaged real completion too and see only the fabrication. So the fold reports every record it could not read, and a skip refuses the repair outright: the file is left exactly as it is with one warning naming the record. This is the same rule the truncation-offset scan already follows, and both share one classification of what counts as a record, because their results feed the same mutation -- one chooses where the file is cut, the other whether lines are added to it.
+**A content-aware repair reads with the abort posture, because its result decides whether history is added.** The ordinary reader skips a malformed interior line so one damaged line cannot hide the history in front of it, and that is the wrong tolerance here: a turn whose real `turn/completed` is byte-damaged reads as still open once the line is skipped, and a closer appended from that fold states an outcome no writer observed -- permanently, since later folds skip the damaged real completion too and see only the fabrication. Repair uses the reader’s header and filename checks on every segment before folding its entries; a failed check or an unreadable record leaves the log unchanged by the fold, with a warning naming the segment or record. This is the same rule the truncation-offset scan already follows, and both share one classification of what counts as a record, because their results feed the same mutation -- one chooses where the file is cut, the other whether lines are added to it.
 
 `seq` is read back from a bounded window at the file's end inside the per-file lock rather than trusted from an in-process cache, so two writers cannot both claim one number and the read costs the same on a ten-line crew log or a million-line one. `store._anchor_exists()` reuses that same window, so proving a `thread` anchor is parseable is free for a recent anchor and falls back to a scan only for one older than the window.
 
@@ -622,9 +622,27 @@ fold and a citation take, and a fold that silently stopped at a segment boundary
 rather than incomplete. `get` and `page` span them too: reading the newest alone made a point read of a rotated
 entry answer `None`, which a caller cannot tell from "no such entry", and made paging stop at the
 boundary while reporting no cursor -- claiming the whole history had been seen when one segment had.
-**No writer rotates yet** -- a writer appends to the newest segment, which is `log.jsonl` in every
-crew log today. What creates the second segment, and on what trigger, is a later change that needs no
-format change to land.
+**A session unit's writer starts the next segment** once the newest one holds at least
+`SEGMENT_ROLL_BYTES` (8 MiB, `store_paths`). The check runs under the append lock before each write,
+so a segment ends at most one write past the threshold, and a group written together (`append_many`,
+a message's chunks and the entry citing them) is never split. The new segment is named for the first
+seq it holds, repeats the header of the one it follows byte for byte, and is published by rename with
+its first entries already inside, so no reader or later `open` sees a segment with no entry. If directory
+sync and rollback both fail, the writer records the segment's digest in memory. Before appending
+or repairing an interrupted turn, it removes a leftover segment only if its bytes still match.
+After a rollback unlinks a segment, neither an append nor a repair may reuse its first sequence number until the directory sync succeeds. Every write follows the newest nonempty segment on disk
+(`CrewLog._follow_newest`), so a handle opened before a roll appends to the new one. Crew and member
+units never roll: their readers still take `log.jsonl` as the file that moves when the unit is
+written. A unit that cannot roll (a header that will not read, a lost trailing newline, a taken name)
+stays one file longer. A rolled unit's seeked reads (`get`, `page`, `read_page`) and its listing row take the full walk, which checks every segment; the one-segment shortcuts apply only to a unit of one segment. Rolling drops no committed segment (removing a failed write's segment advances the cut counter), because the
+per-session folds (`status`, `usage`, `timeline`, `tools`, `outline`) have no carry and would answer
+differently from a log that lost its front.
+
+Rollover uses the reader's segment provenance check before repairing across segments, looking back
+for a close, accepting a thread anchor in an older segment, or copying a header into a new segment.
+A failed check skips repair, leaves closure unproven, refuses the anchor, or refuses the append,
+respectively. A close in the newest tail needs a matching unit identity and schema version, even
+when the reader refuses the segment filename.
 
 ### Retention: whole units
 
@@ -1023,10 +1041,11 @@ build reads all of it again.
 
 **Being UNREADABLE is not one of them.** Segment provenance is checked on the read path: a segment
 whose header names another unit or another schema version, or whose filename declares a first sequence
-its own first entry does not carry, refuses the whole read with `bad_segment`. The sweep never goes
-through that path -- it reads the header line and a bounded tail directly -- so a unit the reader
-refuses is still collected on age. That is deliberate. Gating removal on readability would make a
-damaged crew log IMMORTAL: the one unit nothing can use would be the one unit retention could never
+its own first entry does not carry, refuses the whole read with `bad_segment`. The sweep can collect
+an aged unit the reader refuses when the newest tail proves closure and its header agrees with the
+oldest segment on kind, id and version. When looking back for a close, the sweep checks provenance
+on both sides of each boundary and stops if the window it would step past contains an unreadable
+record. That is deliberate. Gating removal on readability would make a damaged crew log IMMORTAL: the one unit nothing can use would be the one unit retention could never
 reclaim, and the corruption would be preserved forever by the rule meant to protect history. None of
 the three refusals above needs the entries to be readable end to end, so what is dropped is a closed,
 aged, unowned unit either way.
