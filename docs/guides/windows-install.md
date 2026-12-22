@@ -538,6 +538,10 @@ What to know before you rely on it:
   servers and those whose headers or environment carry values, which can include Kiro Crew's own; its MCP
   report names each one. A private handoff for both is tracked in
   [#56055](https://github.com/kirodotdev/KiroCrew/issues/56055).
+- An AWS profile in `%USERPROFILE%\.aws` does not reach OpenCode, so its Amazon
+  Bedrock provider cannot sign with one. A Bedrock API key does: run
+  `opencode auth login`, choose Amazon Bedrock and save the key, then start a new
+  chat. OpenCode's own sign-in file stays readable to it.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential

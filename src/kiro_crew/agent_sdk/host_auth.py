@@ -1179,6 +1179,9 @@ def bedrock_auth_remedy(backend: str) -> str:
     host's AWS profiles never reach it: the remedy is the Strands Model provider card,
     which keeps the Bedrock key in the vault.
 
+    OpenCode runs under the same mask, and its own ``auth.json`` is the one credential
+    file left readable to it, so its remedy is a Bedrock API key saved there.
+
     kiro-cli and KAS sign in with Kiro's own login, never the host's AWS profile,
     so no AWS step can fix their refusal. The frame does not say whether the
     account lacks the chosen model or the Kiro sign-in expired (an expired login
@@ -1199,7 +1202,32 @@ def bedrock_auth_remedy(backend: str) -> str:
             "AWS_REGION there, then start a new chat. A Bedrock Mantle model also needs "
             "the key's IAM identity to allow bedrock-mantle:CallWithBearerToken."
         )
+    if backend == ACP_BACKEND_OPENCODE:
+        return (
+            "Bedrock authentication failed. Kiro Crew hides ~/.aws from OpenCode on purpose, "
+            "in every sandbox mode, so an AWS profile kept there (static keys, SSO or "
+            "credential_process) cannot work. Use a Bedrock API key instead: run `opencode "
+            "auth login` in a terminal on the gateway host, choose Amazon Bedrock and save "
+            f"the key, then start a new chat. {HOST_TERMINAL_NOTE} The key's IAM identity "
+            "must allow bedrock:CallWithBearerToken and the model, and a short-term key "
+            "lasts at most 12 hours."
+        )
     return ""
+
+
+#: The AWS SDK's words when its whole default credential chain found nothing, as
+#: OpenCode 1.19.6 relays them for its ``amazon-bedrock`` provider.
+_AWS_CHAIN_EMPTY = "could not load credentials from any providers"
+
+
+def reports_hidden_aws_profile(backend: str, text: str) -> bool:
+    """Whether *text* is OpenCode failing to find an AWS credential under the mask.
+
+    OpenCode never runs without the credential mask (``tool_gate`` refuses the start),
+    so an empty chain there means ``~/.aws`` was hidden or held nothing: either way
+    :func:`bedrock_auth_remedy` is the way out.
+    """
+    return backend == ACP_BACKEND_OPENCODE and _AWS_CHAIN_EMPTY in text.casefold()
 
 
 def signed_out_message(
