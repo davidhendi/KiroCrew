@@ -2,15 +2,15 @@
 // notice under it, and one Review dialog block, with mocked data. `?scene=`
 // picks `page` (card + notice), `review` (one block's launch columns), `value`
 // (a launch whose PATH value changed), `dialog`
-// (the Review dialog) or `row` (two shared, approved Sharing rows: one trusted,
-// one not). `?w=` sets the width.
+// (the Review dialog), `memory` (the sharing card with readings under 1 GB) or
+// `row` (two shared, approved Sharing rows: one trusted, one not). `?w=` sets the width.
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { initI18n } from '../src/i18n/all'
 import { api, type McpManagedServer } from '../src/api/client'
 import McpShareRefusedNotice from '../src/pages/overview/McpShareRefusedNotice'
-import { ApprovalCard, ReviewApprovalsDialog } from '../src/pages/settings/McpManagementHero'
+import { ApprovalCard, ReviewApprovalsDialog, SharingHero } from '../src/pages/settings/McpManagementHero'
 import { RefusalLaunch, ServerName, ShareAction, TrustChangesChoice } from '../src/pages/settings/McpManagementLaunchReview'
 import type { GatewayStatus, LaunchRefusal } from '../src/pages/settings/mcpManagementModel'
 import '../src/index.css'
@@ -88,6 +88,16 @@ createRoot(document.getElementById('root')!).render(
             items={[{ server: { name: 'artifactory-mcp', stub: true, can_stub: true, agents: ['a'] } as McpManagedServer, refusal: changedCmd }]}
             onApprove={async () => null}
             onClose={() => {}}
+          />
+        ) : scene === 'memory' ? (
+          <SharingHero
+            on
+            switchDisabled={false}
+            onToggle={() => {}}
+            footprint={{ using_now_bytes: 271 * 1024 ** 2, with_sharing_bytes: 271 * 1024 ** 2, open_chats: 3, stale_chats: [] }}
+            staleCount={0}
+            reloadBusy={false}
+            onReload={() => {}}
           />
         ) : scene === 'row' ? (
           // The Sharing table's row markup: a two-column grid below md, a table row from md.

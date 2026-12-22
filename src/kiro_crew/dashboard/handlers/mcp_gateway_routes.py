@@ -30,7 +30,7 @@ from kiro_crew.dashboard.handlers.mcp_probe import _probe_view
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_discovery import managed_server_is_session_bound, probe_metadata
-from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve
+from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve, live_manager
 from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.launch_approval import (
     load_approvals,
@@ -62,7 +62,7 @@ async def api_mcp_gateway_status(request: web.Request) -> web.Response:
 
     state: DashboardState = request.app["state"]
     manager = getattr(state, "_mcp_gateway_manager", None)
-    running = manager is not None and manager.is_running
+    running = await live_manager.broker_serving(manager)
     ping_ok = manager is not None and running and await manager.ping()
     cfg = KiroCrewConfig.load().mcp_gateway
     launch_refused = await asyncio.to_thread(refused_servers)
@@ -102,7 +102,7 @@ async def api_mcp_gateway_metrics(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     manager = getattr(state, "_mcp_gateway_manager", None)
-    if manager is None or not manager.is_running:
+    if manager is None or not await live_manager.broker_serving(manager):
         return web.json_response({"running": False, "backends": []})
     snap = await manager.stats()
     snap.pop("type", None)
