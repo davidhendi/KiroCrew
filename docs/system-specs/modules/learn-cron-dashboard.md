@@ -871,6 +871,15 @@ the selected store independently of later parent-chat or configuration labels.
 An explicit member uses its existing store; an omitted member inherits the
 creating conversation. Unknown member identity is an error, not a Global fallback.
 
+`POST /api/crons` and `PATCH /api/crons/{job_id}` refuse a bad field with 400 and `code:
+"invalid_<field>"` (`invalid_name`, `invalid_schedule`, `invalid_channel`, ...), the same
+code on both routes except for `cron`. From it `JobForm` names the field in the dashboard's
+language; `at_in_past` and `at_out_of_range` each get a sentence saying what is wrong.
+On create, a `cron` that is not a string or is over the length limit answers
+`invalid_cron_expression`. On both routes an expression the store cannot accept answers
+`invalid_cron`, as does any other `ValueError` from the store. For any code it does not
+know, a create shows the server's text and an update shows the localized "Failed to save".
+
 Dashboard creation reports invalid schedules with `code: "invalid_cron"`; a failed
 write saves no job and sends no success refresh. Store-busy and unreadable-store
 errors retain their separate recovery guidance. At execution, the job's captured
