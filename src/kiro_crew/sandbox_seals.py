@@ -315,8 +315,10 @@ def _linked_kiro_hook_files(
       folder on the chain is returned in *links* whatever the chain ends at, so the
       agent cannot break the chain with a hook file of its own: Seatbelt denies writing
       each one, and the namespace launcher pins each link itself without following it.
-      That launcher seals only a file that exists, so there a missing target can still
-      be created (a known limit).
+      That launcher seals only a file that exists, so a missing target, and a missing
+      folder a chain steps through (returned in *folders*), can still be created there;
+      for the hooks folders ``_broken_hook_link_seals`` seals the folder that would hold
+      it instead (elsewhere a known limit).
     * A hook file, or the file a hook link reaches, with a second hard link is logged:
       its other name cannot be found to seal, so it stays writable (a known limit).
 
@@ -398,9 +400,13 @@ def _linked_kiro_hook_files(
                     # Every entry outside the folder the resolution steps on, a folder a
                     # ``..`` climbs back out of included, that the agent could replace
                     # (*replaceable*). The folder's own ancestors are sealed with it.
+                    resolution_way = walk(path)
+                    first_missing = next(
+                        (entry for entry in resolution_way if not os.path.lexists(entry)), None
+                    )
                     outside_way = [
                         e
-                        for e in walk(path)
+                        for e in resolution_way
                         if e != path
                         and not inside(e)
                         and not folder.startswith(e.rstrip(os.sep) + os.sep)
@@ -419,7 +425,7 @@ def _linked_kiro_hook_files(
                                 path,
                                 resolved,
                             )
-                        if sealable:
+                        if sealable and (first_missing is None or resolved == first_missing):
                             # The written spelling pins the links before the file, unless
                             # a ``..`` in it climbs out of a link to somewhere else.
                             same = os.path.realpath(written) == resolved
@@ -449,6 +455,81 @@ def _linked_kiro_hook_files(
         list(dict.fromkeys(chain_links)),
         list(dict.fromkeys(way_folders)),
     )
+
+
+def _broken_hook_link_seals(
+    names: list[str],
+    sealed: list[str],
+    folder_sealable: Callable[[str], bool] | None,
+    work_folders: tuple[str, ...] = (),
+) -> tuple[list[str], list[str]]:
+    """What seals a hooks-folder link chain that stops at a name that is not there.
+
+    *names* are the files and the folders on the way that ``_linked_kiro_hook_files``
+    returned for the hooks folders; *sealed* the folders already sealed whole. Such a
+    hook cannot load (``gate.sh -> ~/dotfiles/missing/../gate.sh`` with no ``missing``,
+    or a link to a file that is gone), but whatever is created at the absent name would
+    become it. Returns ``(folders, absent)``. *absent* is every such name, for Seatbelt
+    to deny creating (pass *folder_sealable* ``None`` there). The namespace launcher
+    cannot seal an absent name, so *folders* is the existing folder that would hold each
+    one, resolved, to seal read-only whole when *folder_sealable* keeps it and it holds
+    none of *work_folders* (the spawn's own folders) or the per-user tool folders. The
+    hook is already broken, so the folder comes back once the person fixes or removes
+    the link. Each case is logged.
+    """
+
+    def inside(name: str, folder: str) -> bool:
+        return os.path.commonpath([folder, name]) == folder
+
+    absent = [name for name in dict.fromkeys(names) if not os.path.lexists(name)]
+    folders: list[str] = []
+    # The folder is wherever the first missing name sits, not one the person linked, so
+    # one holding a folder the spawn works in, or a per-user tool folder every session
+    # writes (``~/.config``, ``~/.cache``), stays open. All compared resolved.
+    home = str(Path.home())
+    xdg = {"CONFIG": ".config", "CACHE": ".cache", "DATA": ".local/share", "STATE": ".local/state"}
+    tool_folders = [
+        spelling
+        for kind, default in xdg.items()
+        for spelling in (os.environ.get(f"XDG_{kind}_HOME", ""), os.path.join(home, default))
+    ]
+    kept = [os.path.realpath(f) for f in (*work_folders, *tool_folders) if f]
+    for name in absent:
+        folder = os.path.dirname(name)
+        while not os.path.lexists(folder) and folder != os.path.dirname(folder):
+            folder = os.path.dirname(folder)
+        folder = os.path.realpath(folder)
+        if folder_sealable is None:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there, so the hook cannot load; "
+                "the sandbox denies creating it",
+                name,
+            )
+        elif folder in folders or any(inside(folder, s) for s in sealed):
+            continue
+        elif (
+            os.path.isdir(folder)
+            and folder_sealable(folder)
+            and not any(inside(k, folder) for k in kept)
+        ):
+            folders.append(folder)
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there, so the hook cannot load; "
+                "%s, the folder that would hold it, is sealed read-only in the sandbox "
+                "until the link is fixed or removed",
+                name,
+                folder,
+            )
+        else:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there; %s, the folder that would "
+                "hold it, holds a hooks folder, the crew data home, a folder this session "
+                "works in or a per-user tool folder, or is a shared system folder, so a "
+                "sandboxed process can still create it",
+                name,
+                folder,
+            )
+    return folders, absent
 
 
 def _materialize_kiro_hooks_dirs() -> list[str]:

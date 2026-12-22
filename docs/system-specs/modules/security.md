@@ -355,8 +355,26 @@ folder a link reaches is listed whole; a file target is kept by the project MCP 
 nothing and is logged, since sealing it would break every sandboxed process that writes to it. A
 dangling link's missing target is listed like a missing project MCP file, so Seatbelt denies
 creating it. Crew never creates a file in the person's folder, so the Linux launcher seals only a
-file that exists at spawn, and there a dangling link is only logged: the agent can create its
-target (a known limit). Every link outside the folder on a hook's chain that sits in a folder
+file that exists at spawn. A hook chain that stops at a name that is not there, a dangling link's
+missing target or a missing folder before a `..` (`gate.sh -> ~/dotfiles/missing/../gate.sh`),
+cannot load, but whatever is created at that name would become the hook. So Seatbelt denies
+creating the name (a missing folder on the way is listed with the project ancestor guards), and
+the Linux launcher, which cannot seal an absent name, seals the existing folder that would hold
+it read-only whole, through the same check as a hooks folder link's folder
+(`sandbox_seals._broken_hook_link_seals`). Sealing over a warning alone is deliberate: an agent
+must not be able to plant a hook, and the cost, a read-only folder until the person fixes or
+removes the link, falls only on a link that is already broken. A folder that holds a hooks folder
+or the crew data home, such as the home, one the agent could not rename, one that holds the
+spawn's project folder, starting folder or a writable, private or visible folder it was given,
+or one that holds a per-user tool folder (`~/.config`, `~/.cache`, `~/.local/share`,
+`~/.local/state` or their `XDG_*_HOME`), is never sealed, and that case is logged. All of them
+are compared resolved. The folder is wherever the first missing name sits, not one the person
+chose to link, so sealing such a folder could take away the session's own workspace or every
+session's tool caches. A spawn whose work folder is only its process's working directory names
+none of these, a known limit. A folder inside the project can still be sealed on Linux (a link
+into `<project>/.kiro/hooks` with `hooks` gone seals `<project>/.kiro`), where Seatbelt denies
+only the missing name. For the agents tree and the run-later folders a missing target stays a known
+limit on Linux. Every link outside the folder on a hook's chain that sits in a folder
 the agent can write or owns, and so could make writable (a system link such as `/tmp`, in a
 root-owned folder, is left out), is guarded whatever the chain
 ends at (a missing file, a loop, including one through the hook link itself, a device or a
