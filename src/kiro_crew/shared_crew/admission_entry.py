@@ -45,8 +45,10 @@ def _hold(task: "asyncio.Future[Any]") -> None:
 
 # -- chat turns ------------------------------------------------------------------
 
-#: Slot keys whose dispatched turn is still waiting for admission.
-_PENDING_SLOTS: set[str] = set()
+#: Slot key -> the work id of its dispatched turn still waiting for admission.
+_PENDING_SLOTS: dict[str, str] = {}
+#: Slot key -> the work id of its admitted turn that passed revalidation and runs.
+_RUNNING_SLOTS: dict[str, str] = {}
 #: Slot key -> the admission a dashboard send waits in before its runner starts.
 _WAITING_SENDS: dict[str, _gate.Admission] = {}
 #: Canonical session key -> (owner token, admission) of each person's channel
@@ -54,16 +56,26 @@ _WAITING_SENDS: dict[str, _gate.Admission] = {}
 _WAITING_CHANNEL_TURNS: dict[str, list[tuple[str, _gate.Admission]]] = {}
 
 
-def mark_admission_pending(slot_key: str, pending: bool) -> None:
+def mark_admission_pending(slot_key: str, pending: bool, work_id: str = "") -> None:
     if pending:
-        _PENDING_SLOTS.add(slot_key)
+        _PENDING_SLOTS[slot_key] = work_id
     else:
-        _PENDING_SLOTS.discard(slot_key)
+        _PENDING_SLOTS.pop(slot_key, None)
 
 
 def admission_pending(slot_key: str) -> bool:
     """Whether *slot_key*'s turn is accepted but not yet started. In memory."""
     return slot_key in _PENDING_SLOTS
+
+
+def pending_work_id(slot_key: str) -> str:
+    """The work id *slot_key*'s waiting turn was accepted as, or "" when none waits."""
+    return _PENDING_SLOTS.get(slot_key, "")
+
+
+def current_work_id(slot_key: str) -> str:
+    """The work id of *slot_key*'s waiting turn, else of its admitted turn until it settles."""
+    return _PENDING_SLOTS.get(slot_key, "") or _RUNNING_SLOTS.get(slot_key, "")
 
 
 async def cancel_waiting_send(slot_key: str) -> bool:
@@ -463,7 +475,8 @@ async def admitted_chat_turn(
     on) must not have grown since the wait began; either ends the work unstarted.
     Only growth is a Stop: teardown resets the count.
     """
-    mark_admission_pending(slot_key, True)
+    work_id = admission.work.work_id if admission.work is not None else ""
+    mark_admission_pending(slot_key, True, work_id)
     if stoppable:
         _WAITING_SENDS[slot_key] = admission
     stops_before = stop_count() if stop_count is not None else 0
@@ -477,7 +490,11 @@ async def admitted_chat_turn(
     async def _revalidate() -> ReasonCode | None:
         _clear_own()
         stopped = stop_count is not None and stop_count() > stops_before
-        return None if still_live() and not stopped else ReasonCode.CANCELLED_BY_USER
+        if still_live() and not stopped:
+            if work_id:
+                _RUNNING_SLOTS[slot_key] = work_id
+            return None
+        return ReasonCode.CANCELLED_BY_USER
 
     try:
         return await admission.run(turn, revalidate=_revalidate)
@@ -494,6 +511,8 @@ async def admitted_chat_turn(
         return None
     finally:
         _clear_own()
+        if work_id and _RUNNING_SLOTS.get(slot_key) == work_id:
+            del _RUNNING_SLOTS[slot_key]
 
 
 def admitted_or_direct(
@@ -1013,6 +1032,8 @@ __all__ = [
     "admit_subagent",
     "admitted_scope",
     "mark_admission_pending",
+    "current_work_id",
+    "pending_work_id",
     "subagent_cancel",
     "subagent_probe",
 ]

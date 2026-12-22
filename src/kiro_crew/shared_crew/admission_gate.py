@@ -1532,6 +1532,7 @@ class AdmissionService:
         if work.state in _link.HELD_ON_RESTART:
             work = await self._store.advance(work, S.RECONCILING, extra=detail_started)
         # RECONCILING: holds capacity until proven stopped.
+        ticket.forced = work.extra.get("forced") is True
         self._scheduler.hold(ticket)
         live = _Live(work=work, ticket=ticket, request=request, awaiting_proof=True)
         live.root_work_id = str(work.extra.get("root_work_id") or "")

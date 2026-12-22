@@ -912,6 +912,10 @@ async def slot_ownership_middleware(request: web.Request, handler: Handler) -> w
     """
     denied = await slot_route_denial(request)
     if denied is not None:
+        # Imported here: ``routes_admission`` reaches the gateway's admission service.
+        from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
+
+        record_checkpoint_refusal(request)
         return denied
     await load_routed_slot_window(request)
     return await handler(request)
