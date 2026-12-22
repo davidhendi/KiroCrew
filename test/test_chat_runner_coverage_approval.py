@@ -892,6 +892,39 @@ class TestRunChatAutoApproveRungs:
         cards = [json.loads(m["cls"]) for m in slot.messages if m.get("role") == "permission"]
         assert cards and all(not card.get("is_read_only") for card in cards), cards
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("actor", ["", "cron"])
+    async def test_trust_reads_reads_a_share_as_written_where_nobody_answers(
+        self, tmp_path, monkeypatch, actor
+    ):
+        """A schedule's run waits on its card until it expires, so there trust-reads asks
+        only for a share the line names as written, as before the gate read expansions;
+        a typed turn reads the unset NOPE as empty and asks."""
+        monkeypatch.setattr(hooks, "os", _NtOs())
+        monkeypatch.setattr(hooks, "_mapped_drives", dict, raising=False)
+        monkeypatch.delenv("NOPE", raising=False)
+        command = "cat $NOPE//host.invalid/share/notes.txt"
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        slot._trust_reads = True
+        _set_stream(
+            client,
+            [_permission(tool_input=json.dumps({"command": command})), _complete()],
+        )
+        slot._empty_response_retries = 2
+        with (
+            patch.object(chat_runner, "sel") as mock_sel,
+            patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+        ):
+            mock_sel.return_value = MagicMock()
+            await chat_runner._run_chat(state, slot, "hello", _turn_actor=actor)
+        await _settle(slot)
+
+        if actor:
+            client.approve_tool.assert_awaited()
+        else:
+            client.approve_tool.assert_not_awaited()
+
     # ── Reads mode and Kiro Crew's own read-only MCP tools ───────────────────
 
     @staticmethod

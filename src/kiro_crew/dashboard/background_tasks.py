@@ -1059,6 +1059,24 @@ def wake_asks_nobody(turn: Any, slot: Any) -> bool:
     return slot_asks_nobody(slot)
 
 
+def nobody_answers(turn: Any, slot: Any) -> bool:
+    """Whether nobody will answer a card *turn* draws: a job's wake (in a Bot's chat
+    declined unasked, :func:`wake_asks_nobody`), a loop's own wake or a schedule's run,
+    whose card waits until it expires, or any turn of an App's worker slot no person opened,
+    whose card is declined on the short background window (``approval_timeout_for``). The
+    gate's Windows share test asks there only for a share named as written
+    (``hooks.approver_present``)."""
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
+
+    return (
+        (getattr(slot, "unattended", False) is True and not grant_of(slot))
+        or getattr(turn, "_kas_wake", False) is True
+        or getattr(turn, "_directive_self_wake", False) is True
+        or getattr(turn, "_turn_actor", "") == "cron"
+        or wake_asks_nobody(turn, slot)
+    )
+
+
 def wake_takes_no_grant(turn: Any, slot: Any) -> bool:
     """Whether *turn*'s calls take no Trust or YOLO answer: a job's wake off the chat's mode.
 
@@ -1228,6 +1246,7 @@ __all__ = [
     "is_kas_wake_slot",
     "install",
     "note_typed_turn",
+    "nobody_answers",
     "slot_asks_nobody",
     "tell_linked_thread",
     "on_timed_grant_expired",

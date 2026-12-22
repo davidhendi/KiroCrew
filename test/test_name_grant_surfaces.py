@@ -788,13 +788,13 @@ class TestGatewayReadsModeSurface:
     re-grant path GPT's CI lane flagged on cron/autonudge turns.
     """
 
-    def _approve_fn(self, monkeypatch, refusal):
+    def _approve_fn(self, monkeypatch, refusal, source="cron"):
         from test_background_approval_routing import _make_gateway
 
         _stub_verdict(monkeypatch, refusal)
         gateway = _make_gateway()
         gateway._approval_mode = "reads"
-        return gateway, gateway._interactive_approval("cron")
+        return gateway, gateway._interactive_approval(source)
 
     def test_refused_grant_falls_to_the_human_prompt(self, monkeypatch):
         gateway, approve_fn = self._approve_fn(monkeypatch, _REFUSAL)
@@ -875,6 +875,27 @@ class TestGatewayReadsModeSurface:
         ev = _shell_permission_event(title=title, is_shell=is_shell, raw_tool_params=params)
         assert asyncio.run(approve_fn(ev)) is True
         assert gateway.dashboard_state.request_approval.await_count == (1 if on_windows else 0)
+
+    @pytest.mark.parametrize(("source", "as_written"), [("cron", True), ("subagent", False)])
+    def test_a_background_runs_reads_grant_judges_a_share_as_written(
+        self, monkeypatch, source, as_written
+    ):
+        """A background run's card is one nobody answers: the reads mode judges its share as
+        the gate does there, only as written (``hooks.approver_present``); a sub-agent's,
+        whose card a person answers, reads the expansions too."""
+        from kiro_crew.slack import gateway as slack_gateway
+
+        seen: list[object] = []
+
+        def _judge(*_args, **kwargs):
+            seen.append(kwargs.get("as_written"))
+            return False
+
+        monkeypatch.setattr(slack_gateway, "reads_unfamiliar_share", _judge, raising=False)
+        gateway, approve_fn = self._approve_fn(monkeypatch, None, source)
+        assert asyncio.run(approve_fn(_shell_permission_event(title="head x"))) is True
+        assert seen == [as_written]
+        gateway.dashboard_state.request_approval.assert_not_awaited()
 
     def test_a_platform_scope_decline_warns_once_per_session_and_audits_each(
         self, monkeypatch, caplog

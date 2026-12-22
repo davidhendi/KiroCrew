@@ -647,6 +647,7 @@ def _step_permission_policy(
                 attended=lambda: bool(on_tool_approval),
                 name="responder",
                 watch=_StepPrompt(run),
+                answered=False,  # the gateway's background prompt: nobody answers it
             ),
         ),
         narrator=_StepNarrator(run),

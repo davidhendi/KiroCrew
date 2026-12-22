@@ -1176,7 +1176,9 @@ async def _resolve_permission(
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
         # A person can answer this request only when the caller passed an approver;
         # with none, the gate judges a Windows share read as before (approver_present).
-        with approver_present(on_tool_approval is not None):
+        # Its approver is a background run's (a schedule's, a loop's, an App's): the gate
+        # judges it as a card nobody answers, as a task runner's step (``answered``).
+        with approver_present(on_tool_approval is not None, answered=False):
             tool_result = await run_in_tool_gate_pool(
                 hooks.on_tool_call,
                 event.title,
@@ -1201,7 +1203,7 @@ async def _resolve_permission(
             )
         if also_agent and also_agent != agent and tool_result.action != TOOL_DENY:
             # The call's second name, judged the same way; the stricter verdict holds.
-            with approver_present(on_tool_approval is not None):
+            with approver_present(on_tool_approval is not None, answered=False):
                 also_result = await run_in_tool_gate_pool(
                     hooks.on_tool_call,
                     event.title,

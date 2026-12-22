@@ -22,7 +22,7 @@ def redirects_clear(command: str | None, cwd: str, asks: Callable[[str], bool]) 
     leave alone: a write target is not sensitive or write-protected
     (:func:`sensitive_write_path_refusal`), a ``<`` source is not sensitive
     (:func:`sensitive_path_refusal`), and *asks* is false for it (the gate passes
-    ``hooks.share_read_needs_card`` where a person can answer). A command with no
+    ``hooks.shell_word_needs_card`` where a person can answer). A command with no
     redirect is clear.
 
     A relative target is judged under *cwd*, the session's directory. With no

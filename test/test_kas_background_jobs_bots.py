@@ -355,6 +355,59 @@ async def test_a_call_the_bot_runs_without_a_card_still_runs_in_its_wake_turn(
     assert all(args[1] != dash_bt.WAKE_DECLINE_NOTICE for args in posted)
 
 
+@pytest.mark.parametrize("wake", [True, False])
+@pytest.mark.asyncio
+async def test_the_gate_judges_a_bots_wake_turn_as_a_card_nobody_answers(
+    tmp_path, monkeypatch, _jobs_on, wake
+):
+    """A wake turn's card is declined unasked, so its Windows share reads are judged as
+    before the gate read expansions (``hooks.approver_present(answered=False)``)."""
+    from kiro_crew import hooks
+
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.auto_approve(), agent_turn=wake)
+    _kas_jobs_session(monkeypatch)
+    seen: list[int] = []
+
+    def _gate(*_args, **_kwargs):
+        seen.append(hooks._APPROVER_PRESENT.get())
+        return ToolHookResult.auto_approve()
+
+    state.context_builder.hooks.on_tool_call.side_effect = _gate
+    stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="read log"), _complete_event()]
+        )
+    )
+    if wake:
+        client.stream_unsolicited = stream
+    else:
+        client.stream = stream
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, slot, agent_started=wake), timeout=60)
+
+    # 1: the card is drawn but nobody will answer it; 2: a person answers it (each retry too).
+    assert seen and {(type(value), value) for value in seen} == {(int, 1 if wake else 2)}
+
+
+def test_nobody_answers_a_job_wake_a_loop_wake_or_a_schedule_run():
+    plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="")
+    typed = SimpleNamespace(_kas_wake=False, _directive_self_wake=False, _turn_actor="")
+    assert dash_bt.nobody_answers(typed, plain) is False
+    for extra in ({"_kas_wake": True}, {"_directive_self_wake": True}, {"_turn_actor": "cron"}):
+        assert dash_bt.nobody_answers(SimpleNamespace(**{**vars(typed), **extra}), plain) is True
+
+
+def test_nobody_answers_an_apps_worker_slot_no_person_opened():
+    from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
+
+    typed = SimpleNamespace(_kas_wake=False, _directive_self_wake=False, _turn_actor="app")
+    worker = SimpleNamespace(key="app-1", linked_session_key="", mode="", unattended=True)
+    assert dash_bt.nobody_answers(typed, SimpleNamespace(**vars(worker), _app="kas")) is True
+    # A local grant's session: its owner answers from another client.
+    granted = SimpleNamespace(**vars(worker), _app=LOCAL_GRANT_APP_PREFIX + "g1")
+    assert dash_bt.nobody_answers(typed, granted) is False
+
+
 @pytest.mark.asyncio
 async def test_a_typed_turn_in_a_bots_thread_with_jobs_still_asks_its_card(
     tmp_path, monkeypatch, _jobs_on

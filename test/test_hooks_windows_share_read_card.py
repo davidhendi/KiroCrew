@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import ntpath
 import os
 import posixpath
@@ -353,7 +354,7 @@ class TestThePlacesThatKeepTheApproval:
         ("\\\\?\\GLOBALROOT\\SystemRoot\\win.ini", {}, False),
         ("\\\\?\\Global\\C:\\data\\a.txt", {}, False),
         ("\\\\.\\Global\\C:\\data\\a.txt", {}, False),
-        # No host or no share: nothing to sign in to.
+        # No share: a shell word names no host it signs in to.
         ("//", {}, False),
         ("\\\\", {}, False),
         ("\\\\host.invalid", {}, False),
@@ -366,6 +367,13 @@ class TestThePlacesThatKeepTheApproval:
         ("C:\\data\\a.txt", {}, False),
         ("\\\\?\\C:\\data\\a.txt", {}, False),
         ("data\\a.txt", {}, False),
+        # A read tool's path naming a host alone: listing it signs in to the host.
+        ("\\\\host.invalid", {"tool_path": True}, True),
+        ("//host.invalid/", {"tool_path": True}, True),
+        ("\\\\?\\UNC\\host.invalid", {"tool_path": True}, True),
+        ("//", {"tool_path": True}, False),
+        ("\\\\wsl$", {"tool_path": True}, False),
+        ("\\\\.\\pipe\\probe", {"tool_path": True}, False),
     ],
 )
 def test_which_paths_ask(windows, path, kwargs, asks):
@@ -411,6 +419,13 @@ def test_which_paths_ask(windows, path, kwargs, asks):
         ('cat $"//host.invalid/share/a"', True),
         ("cat //host.invalid/\rshare/a", True),
         ("type \\\\host.invalid\\\rshare\\a", True),
+        # A ``\x03`` the line holds itself is a character, not bash's ``$`` inside ``"..."``,
+        # also where bash drops the ``$`` of ``$"..."`` and PowerShell and cmd.exe keep it.
+        ("cat //wsl\x03/Ubuntu/a", True),
+        ('cat $"/"/wsl\x03/Ubuntu/a', True),
+        # bash splits ``"$@"`` and an array's ``"${a[@]}"`` into words inside ``"..."`` too.
+        ('cat "C:${a[@]}//host.invalid/share/a"', True),
+        ('cat "C:${@:1}//host.invalid/share/a"', True),
         # A short option's value glued to it.
         ("grep -f//host.invalid/share/p notes.txt", True),
         ("grep -f\\\\host.invalid\\share\\p x", True),
@@ -429,12 +444,489 @@ def test_which_paths_ask(windows, path, kwargs, asks):
         ('grep -E "\\\\s+$" notes.txt', False),
         ("type C:\\data\\notes.txt", False),
         ("findstr TODO src\\app.py", False),
-        # A variable that names a share is not followed: the documented residual.
+        # An unset variable reads as empty.
         ("Get-Content $env:SHARE\\a", False),
     ],
 )
-def test_which_command_words_name_a_share(windows, command, asks):
+def test_which_command_words_name_a_share(windows, monkeypatch, command, asks):
+    monkeypatch.delenv("SHARE", raising=False)
     assert reads_unfamiliar_share(command) is asks
+
+
+#: A share root that appears only once the shell expands the word.
+_EXPANDED_SHARES = [
+    "Get-Content \\$env:NOPE\\host.invalid\\share\\note.txt",
+    "Get-Content \\$null\\host.invalid\\share\\note.txt",
+    "Get-ChildItem \\$env:NOPE\\host.invalid\\share",
+    "Get-Content \\${env:NOPE}\\host.invalid\\share\\note.txt",
+    "type \\%CD:~0,0%\\host.invalid\\share\\note.txt",
+    "type %CD:~0,0%\\\\host.invalid\\share\\note.txt",
+    "type %ComSpec:~2,1%%ComSpec:~2,1%host.invalid%ComSpec:~2,1%share%ComSpec:~2,1%note.txt",
+    "type %NOPE%\\\\host.invalid\\share\\note.txt",
+    "type %PATH:C=%\\\\host.invalid\\share\\note.txt",
+    "type !NOPE!\\\\host.invalid\\share\\note.txt",
+    "Get-Content $PWD.Path[2]$PWD.Path[2]host.invalid$PWD.Path[2]share",
+    "Get-Content $HOME[2]$HOME[2]host.invalid$HOME[2]share",
+    # PowerShell's variable name takes the ``?``: ``USERPROFILE?`` is unset.
+    "Get-Content \\$env:USERPROFILE?\\host.invalid\\share\\note.txt",
+    # Quotes one shell reads and another does not: bash escapes the ``'``.
+    "cat \\' \\\\$NOPE\\\\host.invalid\\\\share\\\\note.txt",
+    "Get-Content '\\'$env:NOPE'\\host.invalid\\share\\note.txt'",
+    # bash's bare name of the environment, read as empty too.
+    "cat /$USERPROFILE/host.invalid/share/note.txt",
+    # An expansion that can make any text, the command's own included.
+    "cat ${NOPE:-//host.invalid/share/note.txt}",
+    "cat ${HOME:+//host.invalid/share/note.txt}",
+    # bash's names are case-sensitive: ``$home`` is unset there, inside ``"..."`` too.
+    "cat /$home/host.invalid/share/note.txt",
+    'cat "/$home/host.invalid/share/x"',
+    # bash's special parameters: ``$@`` is empty with no arguments.
+    "cat /$@/host.invalid/share/note.txt",
+    # bash's ``$_`` is the last word of the command before it; a delayed substring.
+    "echo host.invalid/share/note.txt; cat //$_",
+    "echo host.invalid/share/note; cat //$_.txt",
+    "type //!CMDCMDLINE:~6,26!",
+    # Git Bash holds ``$HOME``, ``$PWD`` and ``$TMP`` as POSIX paths (``/c/...``).
+    "cat /$HOME/note.txt",
+    "cat /$PWD/note.txt",
+    "cat /$TMP/note.txt",
+    # bash reads what follows a name as text: no PowerShell member, index or scope.
+    "cat /$HOME.txt",
+    "cat /${HOME}.txt",
+    "cat /$HOME:x",
+    "cat /$TMP:x",
+    "cat //${_}.txt",
+    # bash's names are ASCII and take no ``?``: ``${HOME?}`` is HOME or an error.
+    "cat /$HOME\u00e9",
+    "cat /${HOME?}.txt",
+    "type %CMDCMDLINE:~-19,17% x\\\\host.invalid\\s\\a",
+    # PowerShell and bash keep cmd.exe's ``%x%`` as text: it is the share.
+    "Get-Content /$TEMP/host.invalid/%x%",
+    "Get-Content /$TEMP/host.invalid/%x%/note.txt",
+    "Get-Content /$env:NOPE/host.invalid/%x%",
+    "cat /$home/host.invalid/%x%",
+    # cmd.exe pairs ``%`` and ``!`` across the whole line: a span with a space is one.
+    "type %ProgramFiles:*m Files=%\\\\host.invalid\\share\\x",
+    "type \\%ProgramFiles:*Program Files=%\\host.invalid\\share\\note.txt",
+    "type !ProgramFiles:*m Files=!\\\\host.invalid\\share\\x",
+    # On a command line ``% %`` names nothing set, so the next ``%`` opens the replace.
+    "type 50% %ProgramFiles:*m Files=%\\\\host.invalid\\share\\x",
+    # bash and cmd.exe split what they expand: a blank an unread one makes starts a word.
+    "cat a$IFS//host.invalid/share/note.txt",
+    # bash splits ``"$@"`` and its ``@`` forms into words inside ``"..."`` too.
+    'cat "C:$@//host.invalid/share/note.txt"',
+    'cat "C:${@}//host.invalid/share/note.txt"',
+    "type a%ProgramFiles:~10,1%\\\\host.invalid\\share\\note.txt",
+]
+
+
+@pytest.mark.parametrize("command", _EXPANDED_SHARES)
+def test_a_share_behind_an_expansion_asks(windows, monkeypatch, command):
+    """An unset variable reads as empty; an expansion the gate cannot read asks."""
+    monkeypatch.delenv("NOPE", raising=False)
+    monkeypatch.setenv("ComSpec", "C:\\Windows\\system32\\cmd.exe")
+    monkeypatch.setenv("USERPROFILE", "C:\\Users\\tester")
+    monkeypatch.setenv("TMP", "C:\\Users\\tester\\AppData\\Local\\Temp")
+    monkeypatch.setenv("TEMP", "C:\\Users\\tester\\AppData\\Local\\Temp")
+    monkeypatch.setenv("ProgramFiles", "C:\\Program Files")
+    monkeypatch.delenv("X", raising=False)
+    monkeypatch.delenv("ENV", raising=False)
+    monkeypatch.delenv("IFS", raising=False)
+    result = _gate(command, tool_kind="execute", command=command, is_shell=True)
+
+    assert result.action == TOOL_ALLOW and not result.read_only, result
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-Content \\$env:SLACK_BOT_TOKEN\\host.invalid\\share\\note.txt",
+        "type \\%slack_bot_token%\\host.invalid\\share\\note.txt",
+    ],
+)
+def test_a_variable_the_agents_shell_does_not_get_reads_as_empty(windows, monkeypatch, command):
+    """The agent environment scrub removes the name from an agent child, so its shell
+    reads the variable as empty, whatever the gateway's own value."""
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "token-value")
+    result = _gate(command, tool_kind="execute", command=command, is_shell=True)
+
+    assert result.action == TOOL_ALLOW and not result.read_only, result
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-Content x #$'\\'\u2018\nGet-Content /$env:NOPE/host.invalid/share/x",
+        "cat x #$'\\'\u2018\ncat /$NOPE/host.invalid/share/x",
+        "Get-Content x '\nGet-Content /$env:NOPE/host.invalid/share/x '",
+        # Both shells keep this span open across the line break, so the next ``'`` closes it.
+        "Get-Content 'a\nb' \\$env:NOPE\\host.invalid\\share\\x 'c'",
+    ],
+)
+def test_a_quote_past_a_comment_or_a_line_break_does_not_hide_a_dollar(
+    windows, monkeypatch, command
+):
+    """A ``'...'`` span keeps a ``$`` as written only when it closes before any line break
+    and any ``#``: past either, the gate cannot tell what each shell reads."""
+    monkeypatch.delenv("NOPE", raising=False)
+
+    assert reads_unfamiliar_share(command)
+
+
+@pytest.mark.parametrize(
+    ("command", "asks"),
+    [
+        # Windows rewrites ``..`` after ``\\.\``, so what an expansion there makes can
+        # leave the session's share.
+        (
+            "type \\\\.\\UNC\\host.invalid\\share\\%CD:~0,2%\\%CD:~0,2%"
+            "\\other.invalid\\share\\x",
+            True,
+        ),
+        # So does it after ``\\?\``, in any spelling.
+        (
+            "type //?/UNC/host.invalid/share/%CD:~0,2%/%CD:~0,2%/other.invalid/share/x",
+            True,
+        ),
+        (
+            "type \\\\?/UNC/host.invalid/share/%CD:~0,2%/%CD:~0,2%/other.invalid/share/x",
+            True,
+        ),
+        # An unset variable reads as empty: the doubled separator it leaves after a
+        # device path asks, as it does written so (``share//x``).
+        ("Get-Content //?/UNC/host.invalid/share/$null/x", True),
+        ("Get-Content \\\\?\\UNC\\host.invalid\\share\\$null\\x", True),
+        # After a plain start the share is fixed, unless the shell splits what it expands
+        # and two separators follow: a blank a cmd.exe substring can make starts a word.
+        ("Get-Content \\\\host.invalid\\share\\$null\\x", False),
+        ("type \\\\host.invalid\\share\\%CD:~0,2%\\x", False),
+        ("type \\\\host.invalid\\share\\%CD:~0,2%\\\\other.invalid\\share\\x", True),
+        ("Get-Content \\\\?\\UNC\\host.invalid\\share\\x", False),
+    ],
+)
+def test_an_expansion_after_a_device_path_share_asks(windows, command, asks):
+    result = _gate(
+        command,
+        tool_kind="execute",
+        command=command,
+        is_shell=True,
+        session_cwd="\\\\host.invalid\\share",
+    )
+
+    assert _approved_read_only(result) is not asks, result
+
+
+@pytest.mark.parametrize(
+    ("command", "folder", "asks"),
+    [
+        ("cat $PWD/../other/x", "", True),
+        ("cat $PWD.bak", "", True),
+        ("cat ${PWD}.bak", "", True),
+        ("cat $PWD/../other/x", "\\\\host.invalid\\share\\proj", True),
+        ("cat $PWD.bak", "\\\\host.invalid\\share\\proj", True),
+        ("cat $PWD/../other/x", "C:\\proj", False),
+        ("cat $PWD.bak", "C:\\proj", False),
+    ],
+)
+def test_a_folder_dependent_expansion_asks_until_the_folder_is_known(
+    windows, command, folder, asks
+):
+    """Without the session's folder, bash's ``$PWD`` can be any folder, so the verdict asks,
+    and a caller that can read the folder (a workflow run's project) asks again with it."""
+    assert reads_unfamiliar_share(command, project_dir=folder) is asks
+
+
+@pytest.mark.parametrize(
+    ("command", "asks"),
+    [
+        ("Get-Content $env:SHARE\\a", True),
+        ("type %share%\\a", True),
+        ("Get-Content ${Env:Share}\\a", True),
+        ("type %LOGON%\\NETLOGON\\a", True),
+        ("Get-ChildItem %LOGON%", False),
+        ("Get-Content $env:LOCAL\\a", False),
+        # bash reads ``$local`` and ``$home`` as empty, and ``$LOGON`` as its value.
+        ("cat $local$LOGON/NETLOGON/a", True),
+        ("cat $home$LOGON/NETLOGON/a", True),
+        # bash reads ``${env:NAME}`` as a piece of its unset ``$env``: empty.
+        ("cat /${env:NUMBER_OF_PROCESSORS}/host.invalid/share/x", True),
+        ("cat /${env:OS}/host.invalid/share/x", True),
+        ("Get-Content ${env:USERPROFILE}\\x", False),
+        # cmd.exe's reading of each word as split is kept beside the paired line.
+        ("type 50% %SHARE%\\x", True),
+        # bash and cmd.exe split a value with a blank into words; PowerShell passes it whole.
+        ("cat $FILES", True),
+        ("type %FILES%", True),
+        ("Get-Content $env:FILES", False),
+        # bash passes a value it expands inside ``"..."`` whole.
+        ('grep -F "$NEEDLE" notes.txt', False),
+        # A blank of a split value starts a word that an unread expansion can still begin.
+        ('cat a$GAP"$NOPE//host.invalid/share/x"', True),
+        # Each spelling also as its shell reads the text: cmd.exe's quotes, a provider prefix.
+        ("Get-Content $env:PROV", True),
+        ("type %QFILES%", True),
+        # A program's parser may drop any quote and end an argument at a blank of the value
+        # PowerShell hands it, so a PowerShell value with a quote is also read field by field.
+        ("cat $QFILES", True),
+        ("Get-Content $env:QFILES", True),
+        ("findstr /n x $env:QPATH", True),
+        ("findstr x $env:QSPLIT", True),
+        ("findstr x $env:QESCAPED", True),
+        ("findstr x $env:QCONTROL", True),
+        # Inside ``"..."`` PowerShell reads no member: the value, then the text after it.
+        ('Get-Content "$env:LOGON.corp.invalid\\NETLOGON\\logon.bat"', True),
+        ('Get-Content "$env:SHARE.old\\x"', True),
+        ('Get-Content "$env:LOCAL.old\\x"', False),
+    ],
+)
+def test_a_variable_is_read_from_the_gateways_environment(windows, monkeypatch, command, asks):
+    monkeypatch.setenv("SHARE", "\\\\host.invalid\\share")
+    monkeypatch.setenv("LOGON", "\\\\dc.invalid")
+    monkeypatch.setenv("LOCAL", "C:\\data")
+    monkeypatch.setenv("USERPROFILE", "C:\\Users\\tester")
+    monkeypatch.setenv("NUMBER_OF_PROCESSORS", "8")
+    monkeypatch.setenv("OS", "Windows_NT")
+    monkeypatch.setenv("FILES", "C:\\Windows\\win.ini \\\\host.invalid\\share\\x")
+    monkeypatch.setenv("NEEDLE", "see //host.invalid/share")
+    monkeypatch.setenv("PROV", "FileSystem::\\\\host.invalid\\share\\x")
+    monkeypatch.setenv("QFILES", 'C:\\Windows\\win.ini "\\\\host.invalid\\share\\x"')
+    monkeypatch.setenv("QPATH", '"\\\\host.invalid\\share\\x"')
+    monkeypatch.setenv("QSPLIT", 'a "b \\\\host.invalid\\share\\x"')
+    monkeypatch.setenv("QESCAPED", 'a\\" b" \\\\host.invalid\\share\\x')
+    monkeypatch.setenv("QCONTROL", '\x1c"a\\\\" \\\\host.invalid\\share\\x')
+    monkeypatch.setenv("GAP", "x ")
+    monkeypatch.delenv("ENV", raising=False)
+    monkeypatch.delenv("NOPE", raising=False)
+    assert reads_unfamiliar_share(command) is asks
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "type C:\\Windows\\win.ini",
+        "Get-Content $env:USERPROFILE\\x",
+        'Get-Content "$env:USERPROFILE\\x"',
+        "type %APPDATA%\\x",
+        "type %SystemDrive%\\Windows\\win.ini",
+        "Get-Content $HOME\\x",
+        "Get-Content $PWD\\x",
+        "Get-Content \\\\host.invalid\\share\\$x",
+        # Searches whose pattern holds a variable: nothing follows it to make a share.
+        "grep -rn '$config' src",
+        "grep -rn '${API_URL}' src",
+        "Select-String -Pattern '$_.FullName' -Path a.ps1",
+        'grep -rn "%s:%d" src',
+        'findstr /n "!x!" a.bat',
+        # A ``$`` inside ``'...'``: neither PowerShell nor bash expands it.
+        "grep -rn '$KIROCREW_HOME/' docs",
+        "grep -rn '${API_URL}/v1' website/src",
+        "Select-String -Pattern '\\$global:\\w+' -Path a.ps1",
+        "grep -rn '$Config\\b' scripts",
+        "Get-Content '\\$env:NOPE\\host.invalid\\share\\x'",
+        'Get-Content "$env:USERPROFILE\\\\.kiro\\\\settings.json"',
+        "type %APPDATA%\\\\Code\\\\User\\\\settings.json",
+        # bash's bare name of the environment: its value and empty are both local.
+        'cat "$USERPROFILE/.kiro/settings/cli.json"',
+        'ls "$APPDATA/Programs"',
+        "Get-Content $profile",
+        # bash's POSIX ``$HOME``, ``$PWD`` and ``$TMP`` name local folders.
+        "cat $HOME/notes.txt",
+        'cat "$PWD/README.md"',
+        'cat "$TMP/build.log"',
+        # PowerShell reads ``$home`` and ``$pwd``; bash drops their doubled separators.
+        'Get-Content "$home\\\\.kiro\\\\settings.json"',
+        'Get-Content "$pwd\\\\src\\\\app.py"',
+        # cmd.exe's ``%`` spans paired across the line name nothing to sign in to.
+        'dir "%ProgramFiles%\\Git\\cmd"',
+        'findstr /n "%a b%" notes.txt',
+        # A plain ``!...!`` across the line keeps its characters: it reads no share.
+        'grep -n "!important" a/b.css; grep -n "!default" c.scss',
+        "grep -e C# -e '$config/' notes.txt",
+        # bash passes what it expands inside ``"..."`` whole: the drive stays fixed.
+        'cat "C:/logs/$NOPE/x.txt"',
+        # A variable nobody set reads as empty; after a fixed drive or folder only two
+        # separators can start a share; a double-quoted pattern is one argument.
+        "cat C:/logs/$NOPE/x.txt",
+        "cat src/$x/a.py",
+        "Get-Content $dir\\notes.txt",
+        "Get-Content $PSScriptRoot\\lib\\a.ps1",
+        'grep -F "see $section/path" notes.txt',
+        'grep -rn "$base/api" src',
+        # PowerShell's member, index or call is read only on $HOME, $PWD or $env:NAME, and
+        # only an index or a call with a separator or another ``$`` after it can make a share.
+        "cat $x.py",
+        "Get-Content $file.FullName",
+        "Get-Content $files[0]",
+        "Select-String -Path $item.FullName -Pattern foo",
+        "Get-Content $PWD.Path\\notes.txt",
+        "cat $HOME.bak/x",
+        "Get-Content $temp.FullName\\log.txt",
+    ],
+)
+def test_an_ordinary_read_with_a_variable_keeps_its_approval(windows, monkeypatch, command):
+    monkeypatch.setenv("USERPROFILE", "C:\\Users\\tester")
+    monkeypatch.setenv("APPDATA", "C:\\Users\\tester\\AppData\\Roaming")
+    monkeypatch.setenv("SystemDrive", "C:")
+    monkeypatch.setenv("TMP", "C:\\Users\\tester\\AppData\\Local\\Temp")
+    monkeypatch.setenv("ProgramFiles", "C:\\Program Files")
+    monkeypatch.delenv("CONFIG", raising=False)
+    monkeypatch.delenv("NOPE", raising=False)
+    session = (
+        "\\\\host.invalid\\share" if "\\$x" in command else "C:\\proj" if "$PWD" in command else ""
+    )
+
+    result = _gate(
+        command, tool_kind="execute", command=command, is_shell=True, session_cwd=session
+    )
+
+    assert _approved_read_only(result), result
+
+
+@pytest.mark.parametrize(("names", "asks"), [(5, False), (6, True)])
+def test_a_word_with_more_than_32_spellings_asks(windows, monkeypatch, names, asks):
+    """Each name is read as its value and as empty, a spelling per choice; past 32
+    spellings the word asks instead of growing them."""
+    for name in "ABCDEF":
+        monkeypatch.setenv(f"KC_{name}", "x")
+    command = "cat C:/" + "/".join(f"$KC_{name}" for name in "ABCDEF"[:names]) + "/a"
+
+    assert reads_unfamiliar_share(command) is asks
+
+
+@pytest.mark.parametrize(("words", "asks"), [(4, False), (40, True)])
+def test_a_line_whose_spellings_outgrow_the_budget_asks(windows, monkeypatch, words, asks):
+    """The spellings of a line's words hold at most 80 KiB of text together, four times the
+    longest command the gate scans; past it the line asks instead of building more."""
+    monkeypatch.setenv("KC_LONG", "C:\\" + "x" * 2000)
+    command = "type " + " ".join(f"%KC_LONG%\\{index}" for index in range(words))
+
+    assert reads_unfamiliar_share(command) is asks
+
+
+@pytest.mark.parametrize(("empties", "asks"), [(10, False), (3000, True)])
+def test_a_reading_that_is_empty_counts_against_the_budget(windows, monkeypatch, empties, asks):
+    """Each piece of a word costs a character of the budget at least, an empty reading too:
+    32 spellings each walk every piece."""
+    for name in "ABCDE":
+        monkeypatch.setenv(f"KC_{name}", "x")
+    monkeypatch.delenv("NOPE", raising=False)
+    word = "C:/" + "/".join(f"$KC_{name}" for name in "ABCDE") + "/" + "$env:NOPE" * empties
+
+    assert hooks.shell_word_needs_card(word, shell="powershell") is asks
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "$env:NOPE='\\\\host.invalid'; Get-Content $env:NOPE\\share\\a",
+        "set NOPE=\\\\host.invalid&& type %NOPE%\\share\\a",
+        "Set-Item env:NOPE \\\\host.invalid; Get-Content $env:NOPE\\share\\a",
+    ],
+)
+def test_a_line_that_sets_a_variable_it_reads_is_not_approved(windows, command):
+    """The gateway's value would be the wrong one; the read-only classifier refuses such a line."""
+    result = _gate(command, tool_kind="execute", command=command, is_shell=True)
+
+    assert result.action == TOOL_ALLOW and not result.read_only, result
+
+
+def _glob(path: str, **extra):
+    return _gate(
+        "Finding *.txt",
+        tool_kind="search",
+        raw_params={"pattern": "*.txt", "path": path},
+        mcp_tool_name="glob",
+        mcp_identity_trusted=True,
+        **extra,
+    )
+
+
+_HOST_ALONE = ["\\\\host.invalid", "\\\\host.invalid\\", "//host.invalid/"]
+
+
+def _directory(path: str, **extra):
+    return _gate(
+        "Reading directory",
+        tool_kind="",
+        raw_params={"operations": [{"mode": "Directory", "path": path}]},
+        mcp_tool_name="read",
+        mcp_identity_trusted=True,
+        **extra,
+    )
+
+
+_HOST_READS = {**_FILE_READS, "directory": _directory, "grep": _grep, "glob": _glob}
+
+
+class TestAReadToolNamingAHostAlone:
+    @pytest.mark.parametrize("path", _HOST_ALONE)
+    @pytest.mark.parametrize("read", _HOST_READS)
+    def test_asks(self, windows, read, path):
+        result = _HOST_READS[read](path)
+
+        assert result.action == TOOL_ALLOW and not result.read_only, result
+
+    @pytest.mark.parametrize("read", _HOST_READS)
+    def test_a_wsl_host_or_a_mapped_drives_host_keeps_the_approval(self, windows, read):
+        windows.drives["Z:"] = "\\\\HOST.invalid\\Share\\team"
+
+        for path in ("\\\\wsl$", "\\\\wsl.localhost\\", "//host.invalid/"):
+            assert _approved_read_only(_HOST_READS[read](path)), (read, path)
+
+    @pytest.mark.parametrize("read", _HOST_READS)
+    def test_the_host_of_the_sessions_or_the_home_folder_keeps_the_approval(self, windows, read):
+        session = {"session_cwd": "\\\\host.invalid\\share\\proj"}
+        windows.profile.home = "\\\\home.invalid\\users\\tester"
+
+        for path in ("\\\\host.invalid", "//home.invalid/"):
+            assert _approved_read_only(_HOST_READS[read](path, **session)), (read, path)
+        other = _HOST_READS[read]("\\\\other.invalid", **session)
+        assert other.action == TOOL_ALLOW and not other.read_only, other
+
+    @pytest.mark.parametrize("verb", ["Get-ChildItem", "type", "dir"])
+    def test_a_shell_word_keeps_the_share_rule(self, windows, verb):
+        assert _approved_read_only(_shell("\\\\host.invalid", verb=verb))
+
+    @pytest.mark.parametrize("read", _HOST_READS)
+    def test_nobody_to_ask_keeps_the_verdict(self, windows, monkeypatch, read):
+        result = _HOST_READS[read](_HOST_ALONE[0], attended=False)
+        before = _as_on_main(monkeypatch, lambda: _HOST_READS[read](_HOST_ALONE[0], attended=False))
+
+        assert (result.action, result.read_only) == (before.action, before.read_only)
+        assert _approved_read_only(result), result
+
+
+@pytest.mark.parametrize(
+    ("read", "path", "asks"),
+    [
+        ("shell", "\\$null\\host.invalid\\share\\note.txt", False),
+        ("directory", _HOST_ALONE[0], False),
+        ("shell", _SPELLINGS["unc"], True),
+    ],
+)
+def test_a_card_nobody_answers_asks_only_for_a_share_named_as_written(
+    windows, monkeypatch, read, path, asks
+):
+    """A job's wake, a loop's own wake or a schedule's run draws a card nobody answers:
+    there a read asks as before the gate read expansions and a host alone."""
+    monkeypatch.delenv("NULL", raising=False)
+    judge = _directory if read == "directory" else functools.partial(_shell, verb="Get-Content")
+    # The helper's own marker is off (``attended=False``), so this one holds.
+    with hooks.approver_present(answered=False):
+        result = judge(path, attended=False)
+
+    assert _approved_read_only(result) is not asks, result
+
+
+def test_an_expanded_share_with_nobody_to_ask_keeps_the_verdict(windows, monkeypatch):
+    command = _EXPANDED_SHARES[0]
+
+    def judge():
+        return _gate(command, tool_kind="execute", command=command, is_shell=True, attended=False)
+
+    result, before = judge(), _as_on_main(monkeypatch, judge)
+    assert (result.action, result.read_only) == (before.action, before.read_only)
+    assert _approved_read_only(result), result
 
 
 def test_a_quoted_share_with_a_space_is_one_word(windows):
@@ -555,12 +1047,15 @@ def no_profiles(tmp_path, _floor_monkeypatch):
         ("make build > //host.invalid/roaming/Smith,John/o.txt", True, False, True, True),
         # Judged after its ``::`` too: PowerShell opens the share a ``FileSystem::`` path names.
         ("make build > FileSystem:://host.invalid/share/o.txt", True, False, False, False),
+        # And with its variables read: an unset one is empty.
+        ("make build > %NOPE%//host.invalid/share/o.txt", True, False, False, False),
     ],
 )
 def test_a_granted_commands_redirect_to_a_share_asks(
-    windows, no_profiles, command, attended, mapped, home, granted
+    windows, monkeypatch, no_profiles, command, attended, mapped, home, granted
 ):
     """An ``allowedCommands`` grant does not skip the card for a share its redirect opens."""
+    monkeypatch.delenv("NOPE", raising=False)
     if mapped:
         windows.drives["Z:"] = "\\\\host.invalid\\share"
     if home:
@@ -572,6 +1067,29 @@ def test_a_granted_commands_redirect_to_a_share_asks(
     event.spec_write_cwd = os.path.abspath(os.sep + "proj")  # absolute on any host
 
     result = _gate(event.title, attended=attended, **hook_gate_kwargs(event))
+
+    if granted:
+        assert (result.action, result.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
+    else:
+        assert result.action == TOOL_ALLOW, result
+
+
+@pytest.mark.parametrize(("answered", "granted"), [(True, False), (False, True)])
+def test_a_granted_commands_redirect_is_judged_as_written_where_nobody_answers(
+    windows, monkeypatch, no_profiles, answered, granted
+):
+    """Where nobody will answer the card, a redirect only an expansion makes a share keeps
+    the grant, as on main; where a person answers, it keeps the prompt."""
+    monkeypatch.delenv("NOPE", raising=False)
+    command = "make build > %NOPE%//host.invalid/share/o.txt"
+    event = _kas_builtin_flow(
+        "run_command", title="Run Command", kind="execute", raw_input={"command": command}
+    )
+    event.spec_granted_commands = (allowed_command_pattern("make build"),)
+    event.spec_write_cwd = os.path.abspath(os.sep + "proj")
+
+    with hooks.approver_present(True, answered=answered):
+        result = HookManager(HooksConfig()).on_tool_call(event.title, **hook_gate_kwargs(event))
 
     if granted:
         assert (result.action, result.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
@@ -640,6 +1158,48 @@ def test_a_background_turn_asks_only_when_it_has_an_approver(windows, monkeypatc
     assert asked == (["r1"] if approver else [])
 
 
+def test_a_background_turns_card_asks_only_for_a_share_named_as_written(windows, monkeypatch):
+    """A cron turn's card waits until it expires: nobody answers it, so a share that only an
+    expansion makes is approved as before the gate read expansions (``answered=False``)."""
+    from kiro_crew import llm_helpers, name_grant
+    from kiro_crew.llm_helpers import ToolApprovalPolicy
+    from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
+
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: MagicMock())
+    monkeypatch.setattr(name_grant, "refusal_for_event", AsyncMock(return_value=None))
+    monkeypatch.delenv("NOPE", raising=False)
+    asked: list[str] = []
+
+    async def _approve(event) -> bool:
+        asked.append(event.request_id)
+        return True
+
+    line = r"Get-Content \$env:NOPE\host.invalid\share\note.txt"
+    assert hooks.reads_unfamiliar_share(line)  # read as a person's card reads it
+    provider = _Provider()
+    event = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title=line,
+        request_id="r1",
+        tool_kind="execute",
+        is_shell=True,
+        tool_input=json.dumps({"command": line}),
+    )
+    approved = asyncio.run(
+        llm_helpers._resolve_permission(
+            provider,
+            event,
+            ToolApprovalPolicy.HOOK_BASED,
+            HookManager(HooksConfig()),
+            on_tool_approval=_approve,
+            session_key="cron:job-1",
+        )
+    )
+
+    assert approved is True and provider.approved == ["r1"]
+    assert asked == []
+
+
 def _approver_present() -> bool:
     marker = getattr(hooks, "_APPROVER_PRESENT", None)  # absent on the base
     return bool(marker and marker.get())
@@ -698,6 +1258,41 @@ async def test_a_sub_agent_or_task_asks_only_with_an_attended_responder(attended
     policy = _policy(log, gate=_Gate(), responders=(responder,))
     await settle(Ask(_permission_event(), RecordingWire(log), "k"), policy)
     assert seen == [attended]
+
+
+@pytest.mark.asyncio
+async def test_a_task_steps_card_is_one_nobody_answers():
+    """The task runner asks through the gateway's background prompt, as a schedule's run
+    does: its gate judges a Windows share read as written (``answered=False``)."""
+    from kiro_crew import task_executor
+    from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
+    from kiro_crew.tool_permission import CallbackResponder
+
+    async def _approve(_event):
+        return True
+
+    step = task_executor._step_permission_policy(
+        client=SimpleNamespace(context_usage_pct=lambda: 0.0),
+        ctx=SimpleNamespace(hooks=HookManager(HooksConfig())),
+        spec=TurnSpecHooks([], None, False, False),
+        run=SimpleNamespace(),
+        task=SimpleNamespace(),
+        agent="",
+        session_key="taskrunner-1",
+        on_tool_approval=_approve,
+    )
+    assert [responder.answered for responder in step.responders] == [False]
+    seen: list[object] = []
+
+    class _Gate:
+        def judge(self, ask: Ask) -> None:
+            seen.append(hooks._APPROVER_PRESENT.get())
+
+    log: list = []
+    responder = CallbackResponder(lambda: _approve, attended=lambda: True, name="r", answered=False)
+    policy = _policy(log, gate=_Gate(), responders=(responder,))
+    await settle(Ask(_permission_event(), RecordingWire(log), "k"), policy)
+    assert seen == [1]
 
 
 @pytest.mark.parametrize("read", _ALL_READS)

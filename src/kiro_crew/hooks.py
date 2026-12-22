@@ -279,19 +279,29 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     untruncated_shell_title,
 )
 from kiro_crew.hook_runtime.windows_paths import (  # noqa: F401
+    _agent_env,
     _command_words,
+    _expansion,
     _fold_extended_length_local,
     _is_representable_path,
     _mapped_drives,
     _mapped_shares,
+    _name_run,
     _normalize_windows_link_target,
+    _quoted_dollars_literal,
+    _resolved_word,
+    _root_fixed,
     _share_of,
     _share_text,
+    _single_quoted,
     _unc_folder_holds,
+    _variable,
+    _word_forms,
     is_unc_shape,
     reads_unfamiliar_share,
     share_read_asks,
     share_read_needs_card,
+    shell_word_needs_card,
     unc_probe_allowed,
     unc_root_refused,
 )
@@ -556,12 +566,13 @@ def unattended_turn(active: bool = True):
         _UNATTENDED_TURN.reset(token)
 
 
-#: Set by :func:`approver_present`; read by the read-only tier's share test.
-_APPROVER_PRESENT: ContextVar[bool] = ContextVar("kirocrew_approver_present", default=False)
+#: Set by :func:`approver_present`, read by the read-only tier's share test: 2 where a
+#: person answers the card, 1 where it is drawn but nobody will answer it, else 0.
+_APPROVER_PRESENT: ContextVar[int] = ContextVar("kirocrew_approver_present", default=0)
 
 
 @contextmanager
-def approver_present(active: bool = True):
+def approver_present(active: bool = True, answered: bool = True):
     """Judge the gate calls made inside this block as requests a person can answer.
 
     For a surface that shows its approval card or prompt for a call the gate does
@@ -570,7 +581,9 @@ def approver_present(active: bool = True):
     read-only tier's answer to a Windows read of a network share no exemption covers
     (``reads_unfamiliar_share``): that read gets the card instead of the
     auto-approval. Outside it, on a surface with nobody to ask, where a withheld
-    approval is a refusal, the tier judges such a read as before.
+    approval is a refusal, the tier judges such a read as before. ``answered=False``
+    is for a card nobody will answer (a job's wake, a schedule's run): there only a
+    share a word names as written asks, as before the test read expansions.
 
     A ContextVar, as :func:`unattended_turn`: wrap the single gate consultation.
     ``active=False`` is a no-op, for a call site that only sometimes has an approver.
@@ -578,7 +591,7 @@ def approver_present(active: bool = True):
     if not active:
         yield
         return
-    token = _APPROVER_PRESENT.set(True)
+    token = _APPROVER_PRESENT.set(2 if answered else 1)
     try:
         yield
     finally:

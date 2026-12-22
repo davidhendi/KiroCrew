@@ -5937,7 +5937,7 @@ relative one joined to the session's directory (`spec_write_cwd`); a relative
 target with no absolute session directory, or inside a chain, where a `cd` moves
 the directory the shell opens it in, keeps the prompt. So does a redirect file
 that names a network share the `read-only` row would leave to the card
-(`hooks.share_read_needs_card`, see *Windows reads of an unfamiliar network share ask*):
+(`hooks.shell_word_needs_card`, see *Windows reads of an unfamiliar network share ask*):
 only where a person can answer, with that row's exemptions. A redirect is not held to
 `allowedPaths`, as kiro-cli does not hold it. kiro-cli 3.3.0's v2 engine asks
 for every redirect to a file; this row reads the v3 engine KAS runs.
@@ -7016,7 +7016,58 @@ pieces count as one word and cmd.exe's plain `'` is read too; a backtick escape 
 not followed, since `is_read_only_bash` accepts no line with a backtick; and the
 path after a PowerShell `FileSystem::` prefix and an option's value after `-Name:`
 (PowerShell's en, em and bar dashes too), `/x:` or `=` or glued to a one-dash
-option letter (`-f//host/share/x`) count as words),
+option letter (`-f//host/share/x`) count as words; each word also counts with the
+variables it names read as the agent's shell gets them, the words of bash's reading as
+bash reads them and the others as PowerShell does and as cmd.exe does, each shell
+expanding only its own syntax (cmd.exe `%NAME%` and `!NAME!`, PowerShell and bash `$`)
+and keeping another shell's as written, the cmd.exe reading keeping the line as split
+and also pairing each `%` and then each `!` with the next across the whole line before
+it splits it, as cmd.exe expands them (on a command line an undefined `%NAME%` stays as
+written), so a `%` span or a `!` substring or replace with a space in it is one
+expansion: PowerShell's `$env:NAME` and
+`${env:NAME}` and cmd.exe's `%NAME%` and `!NAME!` from the gateway's own environment,
+case-insensitively, an unset one or one the agent environment scrub removes from an
+agent child as empty (a PowerShell name takes a `?`), bash's `$env:NAME` as `$env` and
+the text `:NAME` and its
+`${env:NAME}` as a piece of `$env`, both empty unless the environment holds `ENV`,
+bash's bare `$NAME` or `${NAME}` of a name that environment holds as its
+value, as empty (bash reads a name only in the case the environment spells it, which
+the gateway's case-blind names do not tell, and PowerShell reads it as a variable nobody
+set) or, for bash, in the POSIX form Git Bash gives some of them (`/c/...`), each such
+name any of those ways independently of the others and a word with more than 32
+spellings, or a line whose words' spellings an estimate puts past 80 KiB of text (four
+times the longest command the gate scans), asking, `$HOME` as the home folder and
+`$PWD` as the shell's own folder (`.`),
+for bash in POSIX form (the session's folder for `$PWD`; with no session folder, bash's
+`$PWD` is an expansion the gate cannot read that can make any text) and empty when not
+spelled in upper case, for bash and cmd.exe also each word that a blank in a read value
+splits the word into, as those shells split an expanded value (bash only a value it
+expands outside `"..."`), each
+expanded spelling also as its shell reads a word (cmd.exe's quotes, carets and blanks, a
+provider prefix or an
+option's value; for PowerShell, a value with a double quote also without its quotes,
+whole and in each field between its blanks, as a program's parser may read it), and a `$`
+that both PowerShell and bash read inside a `'...'` span that closes before any line
+break or any `#` that does not follow a letter or digit, where neither expands it, as
+written; another `$` variable and bash's special parameters such as `$@` read as
+empty, as a name nobody set reads; an expansion that can make any text, the command's
+own included (`$(...)`, a `${...}` operator, cmd.exe's `%NAME:~n,m%` and `%NAME:a=b%`
+and their delayed `!...!` forms, PowerShell's `$^` and `$$`, an index or call on `$HOME`,
+`$PWD` or `$env:NAME` (after any members) with a separator or another `$` after it in the
+word (`$PWD.Path[2]$PWD.Path[2]host`; any other index or call reads as empty, and a member
+alone as empty or, as inside `"..."`, where PowerShell reads no member, as the value with
+the text after it), and
+`$_` whatever follows it; for bash a name is ASCII and the text after it
+is text, never a PowerShell member, index or scope), asks when it comes before the
+start of the word fixes its drive or share, as in `\%CD:~0,0%\host\share`; and after
+that start, an expansion the gate does not read that cmd.exe or bash (outside `"..."`,
+and inside it for an expansion whose text holds an `@`, as `"$@"` and `"${a[@]}"`)
+splits asks only when the text after it begins with two separators (an expansion that
+can make any text counting as two), as a blank it makes starts a word there
+(`a$IFS//host/share`), so `cat C:/logs/$NOPE/x.txt` and `cat src/$x/a.py` keep the
+approval; the start of a
+word is also where a blank of a split read value starts one, and a `\\.\` or `\\?\`
+start never fixes it, since Windows rewrites the `..` parts after one),
 kiro-cli's file-read and search proofs, and the kind allow-list with its
 kind-absent title fallback (any `target_paths` entry; a truncated scan is judged
 by the paths it found). A share is `\\host\share`, with a host and a share
@@ -7033,6 +7084,12 @@ it, as does a namespace path with an empty, `.`, `..` or dot- or space-ended par
 (Windows rewrites those parts of a `\\.\` path before opening it, so
 `\\.\pipe\..\UNC\host\share` opens the share). A run of separators in a UNC path
 counts as one.
+A read tool's path (not a shell word) that names a host alone (`\\host`,
+`//host/`, `\\?\UNC\host`) asks too, since listing it signs in to the host, unless
+it is a WSL host (`wsl.localhost`, `wsl$`) or the host of the user's home folder,
+of the session's own folder or of a share a drive letter of this logon session is
+mapped to, when that is a share; a shell word keeps the share rule (`\\s` is a regex
+escape in a search pattern).
 These places keep
 the auto-approval: a folder under `unc_probe_allowed`'s roots; a WSL distro's own
 files (`\\wsl.localhost\<distro>`, `\\wsl$\<distro>`); the user's home folder
@@ -7048,15 +7105,40 @@ card-free after the gate asks apply the same test: the dashboard's Reads mode an
 the card's `is_read_only` flag (so the card offers no Reads grant that would not
 cover the call), a KAS workflow step's Reads mode, and the CLI `--approval reads`
 mode; the `spec-builtin-grant` row asks it of each file a granted command's
-redirect opens. A cron job that reads such a share waits on its approval. With nobody to ask,
+redirect opens. A cron job that reads such a share waits on its approval. Where the card
+is drawn but nobody will answer it (`approver_present(answered=False)`: a job's wake, a
+loop's own wake, a schedule's run and any turn of an App's worker slot no person opened
+in a dashboard chat, a task runner's step, and a background turn's approver in
+`llm_helpers`, whose card waits until it expires, is declined on the short background
+window or, in a Bot's chat, is declined unasked), the gate asks only for a share a word
+or path names as written, as before the test read expansions and a host alone, and the
+dashboard's Reads mode and the gateway's `--approval reads` rung judge the line the same
+way. With nobody to ask,
 where a withheld approval is a refusal, nothing changes: a gate call outside
 `approver_present` (a webhook turn, a headless task, a background turn with no
 approver, a channel turn outside `interactive` mode or whose user gets no
 buttons), `classifier_only` (the side chat's
 `READ_ONLY`), `defer_reads_to_approver` (heartbeat), `REJECT_ALL` and the deny rows
 that consult `_command_is_read_only` give the verdicts they gave before.
-Residuals: a share named through an expansion (`%VAR%`, `$env:X`, `$var`) or
-through a device-namespace name a driver links to a redirector is not followed; an approved card still opens the share; and the OS controls (blocking
+Residuals: a variable is judged by the value the gate reads for it, which can differ
+from its value in the shell, and one it does not read (one the agent sets on an earlier
+line, a PowerShell automatic variable) as empty, so a variable that holds a share is not
+followed; cmd.exe's reading also splits a value expanded inside
+`"..."`, and pairs `%` and `!` across the whole line, so a line with two of either and a
+`:` and then a `~` or `=` between them (`grep -rn "%s" C:\src --include=*.py; grep -rn
+"%d" C:\src`) reads one substring or replace there, which only adds a card; after a
+fixed start, an expansion that can make any text and that the shell splits is judged by
+the text after it, so one whose own text makes the blank and the first separator
+(`cat C:/a/${NOPE:- /}/host/share/x`) is not followed; another chat turn no person typed
+(a loop wake the queue held back, a heartbeat or a sub-agent's result delivered into a
+chat, a resource wake or a workflow's follow-up) and a sub-agent of a background turn
+wait on their card as a typed turn's does and get the expanded reading, as does a card
+declined the moment it is drawn for a reason of its own (a turn's spent budget), and a
+workflow step's Reads mode, reached only for a line the gate did not approve, reads
+expansions for every caller; a shell word that names a host
+alone is not followed;
+a share
+named through a device-namespace name a driver links to a redirector is not followed; an approved card still opens the share; and the OS controls (blocking
 outbound TCP 445, the *Network security: Restrict NTLM: Outgoing NTLM traffic to
 remote servers* policy with an exception list) are what cover every program. Off
 Windows `//x/y` is a local path and nothing changes. Pinned by

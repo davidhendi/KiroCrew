@@ -501,7 +501,10 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     # worker, not the event loop. A call no worker ran is refused unjudged. Only an
     # attended responder lets a person answer it; with none, the gate judges a
     # Windows share read as before (``hooks.approver_present``).
-    with approver_present(_attended(ask, policy, _low_fidelity(ask, policy))):
+    with approver_present(
+        _attended(ask, policy, _low_fidelity(ask, policy)),
+        answered=_answered(policy, _low_fidelity(ask, policy)),
+    ):
         verdict = await run_in_tool_gate_pool(
             policy.gate.judge, ask, on_queue_timeout=_gate_unjudged
         )
@@ -636,6 +639,12 @@ def _attended(ask: Ask, policy: Policy, low: bool) -> bool:
     """Whether a responder that can ask a person is attached for *ask*."""
     responder = policy.child.responder if low else _first_attended(policy.responders)
     return responder is not None and responder.attended
+
+
+def _answered(policy: Policy, low: bool) -> bool:
+    """Whether a person answers the attended responder for the request (``answered``)."""
+    responder = policy.child.responder if low else _first_attended(policy.responders)
+    return getattr(responder, "answered", True) is not False
 
 
 def _low_fidelity(ask: Ask, policy: Policy) -> bool:
@@ -952,8 +961,9 @@ class CallbackResponder:
     *approver* is looked up once per request, before the watch opens, and gives
     the callable to await with the event; the truthiness of what it returns is
     the decision, and a :class:`HostSpawnDecision` is one the host made with
-    nobody asked. *attended* says whether anyone is attached. When the callable
-    raises, *on_error* (when given) is called and the request is the person's
+    nobody asked. *attended* says whether anyone is attached; ``answered=False`` marks a
+    background run's prompt nobody answers before it expires (``hooks.approver_present``).
+    When the callable raises, *on_error* (when given) is called and the request is the person's
     rejection; without it the exception propagates, as a cancellation does, and
     the request is left to the caller's teardown.
     """
@@ -966,9 +976,11 @@ class CallbackResponder:
         name: str,
         watch: ApprovalWatch | None = None,
         on_error: Callable[[], None] | None = None,
+        answered: bool = True,
     ) -> None:
         self._approver = approver
         self._attended = attended
+        self.answered = answered
         self.name = name
         self._watch = watch
         self._on_error = on_error

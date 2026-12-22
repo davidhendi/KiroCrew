@@ -842,11 +842,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # so the security gate evaluates what actually executes.
         # event.title may be an LLM-authored description that hides
         # a dangerous command (see HookManager.on_tool_call).
-        # A monitor wake (the loop's own delivered turn, set only by the
-        # dispatch) and an App's Crew API turn that may run a listed tool run
-        # with nobody watching: a governance check that cannot be evaluated
-        # refuses the call. Every request here can reach the approval card.
-        with unattended_turn(await gate_fails_closed(turn)), approver_present():
+        # A monitor wake (the loop's own delivered turn, set only by the dispatch) and an App's
+        # Crew API turn that may run a listed tool run with nobody watching: a governance check
+        # that cannot be evaluated refuses the call. Every request here can reach the card.
+        answered = not _bg().nobody_answers(turn, slot)
+        with unattended_turn(await gate_fails_closed(turn)), approver_present(True, answered):
             tool_result = await run_in_tool_gate_pool(
                 state.context_builder.hooks.on_tool_call,
                 event.title,
@@ -1621,16 +1621,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         and not _child_low_fidelity
         and not (_card_turn or _bg().wake_asks_nobody(turn, slot))
     ):
-        # Trust-reads never auto-approves git: git reads
-        # ``.git/config`` on every invocation and ``core.fsmonitor``
-        # / ``core.hooksPath`` name a program there that no text
-        # classifier sees. A git command falls through to the card, and
-        # so does a Windows read of a share the gate asks for.
+        # Trust-reads never auto-approves git (``.git/config`` names programs no classifier sees:
+        # ``core.fsmonitor``, ``core.hooksPath``) or a Windows share read the gate asks for.
         _tr_read_only = (
             is_read_only_bash(cmd)
             and not command_invokes_git(cmd)
             and not await asyncio.to_thread(
-                reads_unfamiliar_share, cmd, project_dir=getattr(event, "session_cwd", "") or ""
+                reads_unfamiliar_share,
+                cmd,
+                project_dir=getattr(event, "session_cwd", "") or "",
+                as_written=_bg().nobody_answers(turn, slot),
             )
         )
         _tr_shim = (

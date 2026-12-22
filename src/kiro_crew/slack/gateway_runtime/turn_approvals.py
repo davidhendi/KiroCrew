@@ -400,12 +400,14 @@ def _interactive_approval(
                 getattr(event, "is_shell", False)
                 and (not is_read_only_bash(_shell_command) or command_invokes_git(_shell_command))
             )
-            # Nor is a Windows read of a share the tool gate asks for.
+            # Nor is a Windows read of a share the tool gate asks for (as written for a
+            # background run's card, which nobody answers: ``hooks.approver_present``).
             _reads_share = await asyncio.to_thread(
                 reads_unfamiliar_share,
                 _shell_command if getattr(event, "is_shell", False) else None,
                 getattr(event, "raw_tool_params", None),
                 project_dir=getattr(event, "session_cwd", "") or "",
+                as_written=is_background,
             )
             approve = self._approval_mode == "yolo" or (
                 self._approval_mode == "reads"
