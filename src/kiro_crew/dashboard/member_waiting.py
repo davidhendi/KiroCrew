@@ -225,9 +225,7 @@ def pending_options(rows: list[dict[str, Any]]) -> str | None:
             if note and "[OPTION" not in text:
                 continue
             return ""
-        # A trailing pipe keeps one comma-bearing label whole in the chip bar.
-        tail = " |" if len(options) == 1 and "," in options[0] else ""
-        return f"[OPTIONS: {' | '.join(options)}{tail}]"
+        return f"[OPTIONS: {' | '.join(options)}]"
     return None
 
 

@@ -6298,11 +6298,14 @@ single parse. `render_options_as_text` returns only the body, so every
 widget-capable renderer calls `split_options_trailer` rather than carrying a copy. A parse duplicated per channel
 drifts per channel and does it silently, because each copy reads correctly alone.
 
-Every reader splits the labels with `option_marker_scan.option_labels`: on `|`
-when the label text holds one, else on `,`. That is the web parser's `optionsOf`
-rule, so `[OPTIONS: A, B]` offers two choices on every surface, and a pipe keeps
-a comma inside a label whole. Slack's `extract_options`, the dashboard's
-`_parse_options` and the same-line sibling check use the same function.
+Every reader splits the labels with `option_marker_scan.option_labels`, on `|`
+only. That is the web parser's `optionsOf` rule, so a comma is label text on
+every surface: `[OPTIONS: Updated it, check the install]` offers one choice, and
+`[OPTIONS: A | B]` offers two. A choice is often a short sentence, so a comma
+split showed one choice as two pills, the second starting lower-case. This
+replaces the comma fallback that #38929 brought to the channels. Slack's
+`extract_options`, the dashboard's `_parse_options` and the same-line sibling
+check use the same function.
 
 `hide_partial` is the one thing the channels genuinely disagree about, so it is a
 parameter rather than a baked-in policy:

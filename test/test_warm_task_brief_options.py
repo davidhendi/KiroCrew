@@ -48,14 +48,13 @@ _ASK = "Land it? [OPTIONS: Merge it | Rebase first | Hold]"
             "",
         ),
         ([], None),
-        # Without a pipe the chip bar splits on commas; the copy joins with pipes.
-        ([_row("assistant", "[OPTIONS: Merge, Rebase, Hold]")], "[OPTIONS: Merge | Rebase | Hold]"),
-        # A piped marker keeps comma-bearing labels whole, even a lone one.
+        # Only a pipe separates choices, so a comma-bearing label is copied whole.
+        ([_row("assistant", "[OPTIONS: Merge, Rebase, Hold]")], "[OPTIONS: Merge, Rebase, Hold]"),
         (
             [_row("assistant", "[OPTIONS: Rebase, then merge | Hold]")],
             "[OPTIONS: Rebase, then merge | Hold]",
         ),
-        ([_row("assistant", "[OPTIONS: Rebase, then merge |]")], "[OPTIONS: Rebase, then merge |]"),
+        ([_row("assistant", "[OPTIONS: Rebase, then merge |]")], "[OPTIONS: Rebase, then merge]"),
         # A newer single-select note ends the scan; older choices are not resurrected.
         (
             [
@@ -128,27 +127,27 @@ def test_waiting_item_keeps_the_ask_as_its_source_under_a_brief_with_copied_butt
     (item,) = member_waiting._option_items(rows)
     assert item["options"] == ["Rebase first", "Hold"]
 
-    # A comma-separated ask keeps its item under the copied, pipe-joined line.
+    # A comma-bearing choice keeps its item under the copied line.
     comma = [
         {
             "role": "assistant",
-            "content": "Land it? [OPTIONS: Merge, Rebase, Hold]",
+            "content": "Done? [OPTIONS: Updated it, check the install]",
             "ts": "t1",
             "meta": {},
         },
         {
             "role": "assistant",
-            "content": "Back.\n\n[OPTIONS: Merge | Rebase | Hold]",
+            "content": "Back.\n\n[OPTIONS: Updated it, check the install]",
             "ts": "t2",
             "meta": {"kind": "warm_task_brief_result"},
         },
     ]
     (item,) = member_waiting._option_items(comma)
-    assert item["options"] == ["Merge", "Rebase", "Hold"]
+    assert item["options"] == ["Updated it, check the install"]
     # A pipe on a later line does not change how the marker's own line splits.
-    comma[0]["content"] = "Land it? [OPTIONS: Merge, Rebase, Hold]\nNote: a | b"
+    comma[0]["content"] = "Done? [OPTIONS: Updated it, check the install]\nNote: a | b"
     (item,) = member_waiting._option_items(comma)
-    assert item["options"] == ["Merge", "Rebase", "Hold"]
+    assert item["options"] == ["Updated it, check the install"]
 
     # Choices copied from a note do not attach to an older, unrelated ask.
     rows[1]["content"] = "Back.\n\n[OPTIONS: Retry backup | Inspect logs]"

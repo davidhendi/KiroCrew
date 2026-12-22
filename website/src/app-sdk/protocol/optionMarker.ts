@@ -114,8 +114,8 @@ import { closedFenceSpans } from './keepVisibleMarker'
 // closer at the end anchor. Crossing `|` clears it — the opener is inside a label
 // and the list continues past it, which is what keeps the pinned stray-opener
 // shape — and so does another bracket, because some other form owns that closer.
-// `,` does NOT clear it: a comma is only the fallback separator, and inside brackets
-// it is ordinary punctuation (`dict[str, Any]`), so a scan that stopped there would
+// `,` does NOT clear it: a comma is label text, and inside brackets it is
+// ordinary punctuation (`dict[str, Any]`), so a scan that stopped there would
 // halt before the closer and let the shape through.
 //
 // MARKDOWN WRAPPERS (#9110): a model sometimes wraps the whole marker line in
@@ -225,11 +225,10 @@ function labelsOf(match: RegExpMatchArray): string {
  *
  * Exported so `parseOptions` and `stripMarkersForDisplay` cannot disagree about it: two
  * copies of this split are how an empty `[OPTIONS:]` counted as its own renderer while
- * offering nothing. `|` wins when present so a label may contain a comma. */
+ * offering nothing. Only `|` separates choices: a comma is label text, because one
+ * choice is often a short sentence (`Updated it, check the install`). */
 export function optionsOf(match: RegExpMatchArray): string[] {
-  const labels = labelsOf(match)
-  const sep = labels.includes('|') ? '|' : ','
-  return labels.split(sep).map(o => o.trim()).filter(Boolean)
+  return labelsOf(match).split('|').map(o => o.trim()).filter(Boolean)
 }
 
 /** The marker heads, longest first so `[OPTIONS:` is not read as `[OPTION:` plus `S`.

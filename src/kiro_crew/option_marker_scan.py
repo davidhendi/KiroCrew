@@ -66,11 +66,10 @@ def head_count(text: str) -> int:
 def option_labels(labels: str) -> list[str]:
     """The choices a marker's label text offers, in order.
 
-    Split on ``|`` when the text holds one, else on ``,``: the web parser's
-    ``optionsOf`` rule, so a pipe keeps a comma inside a label whole.
+    Only ``|`` separates them, as the web parser's ``optionsOf`` does: a comma
+    is label text, because one choice is often a short sentence.
     """
-    sep = "|" if "|" in labels else ","
-    return [o.strip() for o in labels.split(sep) if o.strip()]
+    return [o.strip() for o in labels.split("|") if o.strip()]
 
 
 def closer_continues(text: str, i: int, openers: str, closers: str) -> bool:

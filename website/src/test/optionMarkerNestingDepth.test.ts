@@ -28,8 +28,8 @@ describe('a head closed before inline prose does not stay open', () => {
     expect(parseOptions('[OPTIONS: Alpha ] | Bravo ]]').options).toEqual(['Alpha ]', 'Bravo ]'])
   })
 
-  it('CONTROL: a comma-separated label that carries a closer still parses', () => {
-    expect(parseOptions('[OPTIONS: Alpha ], Bravo ]').options).toEqual(['Alpha ]', 'Bravo'])
+  it('CONTROL: a comma-bearing label that carries a closer still parses', () => {
+    expect(parseOptions('[OPTIONS: Alpha ], Bravo ]').options).toEqual(['Alpha ], Bravo'])
   })
 
   it('CONTROL: a head that never closes before the next head still refuses it', () => {

@@ -50,7 +50,7 @@ describe('OPTION_MARKER_RE label closers must be matched or continue the list (#
 
   it('states the rule positively — a separator or another closer keeps it in', () => {
     expect(parseOptions('[OPTIONS: Alpha ] | Bravo ]]').options).toEqual(['Alpha ]', 'Bravo ]'])
-    expect(parseOptions('[OPTIONS: Alpha ], Bravo]').options).toEqual(['Alpha ]', 'Bravo'])
+    expect(parseOptions('[OPTIONS: Alpha ], Bravo]').options).toEqual(['Alpha ], Bravo'])
   })
 
   it('applies the rule to every lookalike closer, not just ASCII', () => {

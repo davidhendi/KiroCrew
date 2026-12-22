@@ -115,31 +115,36 @@ def test_a_head_closed_before_inline_prose_does_not_stay_open(raw, text):
     ("raw", "options"),
     [
         ("[OPTIONS: Alpha ] | Bravo ]]", ["Alpha ]", "Bravo ]"]),
-        ("[OPTIONS: Alpha ], Bravo ]", ["Alpha ]", "Bravo"]),
+        ("[OPTIONS: Alpha ], Bravo ]", ["Alpha ], Bravo"]),
     ],
 )
 def test_a_label_that_carries_a_closer_still_parses(raw, options):
     _assert_every_reader(raw, "", options)
 
 
-_PIPES_OR_COMMAS = named_cases(
-    "test_labels_split_on_pipes_when_present_else_on_commas",
+_PIPES_ONLY = named_cases(
+    "test_labels_split_on_pipes_only",
     ("raw", "text", "options"),
     [
-        ("Pick [OPTIONS: A, B]", "Pick", ["A", "B"]),
-        ("Pick [OPTIONS: Merge, Rebase, Hold]", "Pick", ["Merge", "Rebase", "Hold"]),
+        ("Pick [OPTIONS: A | B]", "Pick", ["A", "B"]),
+        (
+            "Pick [OPTIONS: Updated it, check the install]",
+            "Pick",
+            ["Updated it, check the install"],
+        ),
+        ("Pick [OPTIONS: Merge, Rebase, Hold]", "Pick", ["Merge, Rebase, Hold"]),
         ("Pick [OPTIONS: Rebase, then merge | Hold]", "Pick", ["Rebase, then merge", "Hold"]),
         ("Pick [OPTIONS: Rebase, then merge |]", "Pick", ["Rebase, then merge"]),
     ],
 )
 
 
-@pytest.mark.parametrize(("raw", "text", "options"), [*_SAME_LINE_CHAIN, *_PIPES_OR_COMMAS])
+@pytest.mark.parametrize(("raw", "text", "options"), [*_SAME_LINE_CHAIN, *_PIPES_ONLY])
 def test_every_reader_strips_the_markers_and_reads_the_labels(raw, text, options):
     _assert_every_reader(raw, text, options)
 
 
-@pytest.mark.parametrize("last", ["[OPTIONS: ,]", "[OPTIONS: , ,]", "[OPTIONS: |]"])
+@pytest.mark.parametrize("last", ["[OPTIONS: |]", "[OPTIONS: | |]"])
 def test_siblings_stay_when_the_last_marker_offers_only_separators(last):
     _assert_every_reader(f"[OPTIONS: A] {last}", "[OPTIONS: A]", [])
 
