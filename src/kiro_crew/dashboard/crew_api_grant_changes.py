@@ -36,7 +36,7 @@ from kiro_crew.dashboard.crew_api_grant_requests import (
     _grant,
     _host_owner_refusal,
 )
-from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_if_ended, stop_turns_of_grant
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,10 @@ async def update_grant(request: web.Request) -> web.Response:
             "not changed",
         )
     except Exception:
-        # The record cannot be read or written, or the audit row failed.
+        # The record cannot be read or written, or the audit row failed. A pause that
+        # failed after its write is on record, and asking again would not be a new one.
+        if pause:
+            await stop_turns_if_ended(request, grant_id)
         return _error(*_UNAVAILABLE)
     if changed is None:
         return _error(*_NOT_FOUND)
