@@ -56,7 +56,7 @@ describe('CrewApprovalCards (owner decision B)', () => {
     // Trust reaches past this request: its scope is written beside it, not only
     // in a tooltip, and the button is described by that line.
     const trust = within(card).getByRole('button', { name: 'Trust this crew member' })
-    const scope = within(card).getByText('Approves this and lets this crew member run tools without asking until Kiro Crew restarts.')
+    const scope = within(card).getByText('Approves this and lets this crew member run tools without asking until Kiro Crew restarts. A turn a background task starts can still ask.')
     expect(trust).toHaveAttribute('aria-describedby', scope.id)
     expect(within(screen.getByTestId('crew-approval-trust-row')).getAllByRole('button')).toHaveLength(1)
     // Another root's worker, and a plain session, get no card here.
@@ -108,6 +108,15 @@ describe('CrewApprovalCards (owner decision B)', () => {
     const row = waiting('w1')
     await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, trust_grantable: undefined } }])
     expect(screen.queryByRole('button', { name: 'Trust this crew member' })).toBeNull()
+  })
+
+  it.each([false, true])('says which rule kept Trust off the call, only when one did (compact %s)', async (compact) => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, mode_set_aside: 'wake_shared_crew' } }, waiting('w2')], compact)
+    const [held, plain] = screen.getAllByTestId('crew-approval-card')
+    expect(within(held).getByTestId('mode-set-aside')).toHaveTextContent('a background task started this turn, and the Shared Crew preview is on.')
+    expect(within(plain).queryByTestId('mode-set-aside')).toBeNull()
   })
 
   it('leaves the stack live when the request is decided elsewhere', async () => {

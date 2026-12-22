@@ -170,7 +170,7 @@ async function main() {
     assert(await page.getByRole('button', { name: 'Reject' }).isVisible(), 'Reject on the card')
     const trust = page.getByRole('button', { name: 'Trust this crew member' })
     assert(await trust.isVisible(), 'Trust on the card')
-    const scope = page.getByText('Approves this and lets this crew member run tools without asking until Kiro Crew restarts.')
+    const scope = page.getByText('Approves this and lets this crew member run tools without asking until Kiro Crew restarts. A turn a background task starts can still ask.')
     assert(await scope.isVisible(), 'Trust scope line visible beside Trust')
     assert((await page.getByTestId('crew-approval-trust-row').getByRole('button').count()) === 1, 'Trust row holds one button')
     assert((await page.getByRole('button', { name: /^Agent: / }).count()) === 0, 'no agent picker on the conductor composer')

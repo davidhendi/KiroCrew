@@ -1252,14 +1252,26 @@ def wake_follows_chat_mode(slot: Any) -> bool:
     verified creator (:func:`creator_vouches`): a conductor's own worker keeps its
     Trust on its wakes. The deny-rule readers of ``_others_wrote`` do not change.
     """
-    if getattr(slot, "_wake_foreign_wrote", False) is True or is_bot_slot(slot):
-        return False
+    return not wake_mode_hold(slot)
+
+
+def wake_mode_hold(slot: Any) -> str:
+    """Why a job's wake in *slot* does not follow the chat's mode, or ``""`` when it does.
+
+    The code the approval card and the audit row name (``tool_approval``). A chat
+    someone else wrote in says so even under the preview: turning the preview off
+    would not bring its mode back.
+    """
+    if is_bot_slot(slot):
+        return "wake_bot"
+    if getattr(slot, "_wake_foreign_wrote", False) is True:
+        return "wake_others_wrote"
     try:
         from kiro_crew.shared_crew.preview import preview_enabled
 
-        return preview_enabled() is False
-    except Exception:  # noqa: BLE001 -- unreadable: the card asks
-        return False
+        return "" if preview_enabled() is False else "wake_shared_crew"
+    except Exception:  # noqa: BLE001 -- unreadable: read as on, so the card asks
+        return "wake_shared_crew"
 
 
 def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
@@ -1467,6 +1479,7 @@ __all__ = [
     "wake_asks_nobody",
     "wake_takes_no_grant",
     "wake_follows_chat_mode",
+    "wake_mode_hold",
     "creator_vouches",
     "watch",
     "timed_grant_on",

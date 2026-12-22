@@ -2508,6 +2508,11 @@
       "trusted_channel_still_asks": "Approuvé cette fois — à cause de la configuration du shell de cet hôte, @{{role}} demandera encore à chaque fois",
       "title_wants_to_run": "<title/> demande à s’exécuter"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Demande même en mode Confiance ou YOLO. Une tâche en arrière-plan a lancé ce tour, et l’aperçu Crew partagée est activé.",
+      "wake_others_wrote": "Demande même en mode Confiance ou YOLO. Une tâche en arrière-plan a lancé ce tour, et quelqu’un d’autre que toi a peut-être écrit dans le chat.",
+      "card_turn": "Demande même en mode Confiance ou YOLO. Une carte du tableau de bord, une application ou un message de canal a lancé ce tour."
+    },
     "approvalSubagent": {
       "asked_by": "Demandé par le sous-agent {{name}}",
       "task_line": "Tâche : {{task}}"
@@ -7479,7 +7484,7 @@
       "approval_approve": "Approuver",
       "approval_reject": "Refuser",
       "approval_trust": "Faire confiance à ce membre de l’équipe",
-      "approval_trust_hint": "Approuve ceci et laisse ce membre de l’équipe utiliser des outils sans demander jusqu’au redémarrage de {{productName}}.",
+      "approval_trust_hint": "Approuve ceci et laisse ce membre de l’équipe utiliser des outils sans demander jusqu’au redémarrage de {{productName}}. Un tour lancé par une tâche en arrière-plan peut encore demander.",
       "reopen_main_chat": "Ouvrir le chat principal",
       "worker_approval_waiting": "En attente d'approbation dans {{name}}",
       "worker_open_conductor": "Ouvrir {{name}}",

@@ -2406,6 +2406,11 @@
       "trusted_channel_still_asks": "本次已批准 — 由于此主机的 shell 设置，@{{role}} 每次仍会请求批准",
       "title_wants_to_run": "<title/> 请求运行"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "即使开启信任或 YOLO 也会询问：此轮次由后台任务启动，且共享 Crew 预览已开启。",
+      "wake_others_wrote": "即使开启信任或 YOLO 也会询问：此轮次由后台任务启动，且对话中可能有其他人写的内容。",
+      "card_turn": "即使开启信任或 YOLO 也会询问：此轮次由仪表板卡片、应用或频道消息启动。"
+    },
     "approvalSubagent": {
       "asked_by": "由子代理 {{name}} 请求",
       "task_line": "任务：{{task}}"
@@ -7237,7 +7242,7 @@
       "approval_approve": "批准",
       "approval_reject": "拒绝",
       "approval_trust": "信任此团队成员",
-      "approval_trust_hint": "批准此请求，并让此团队成员在 {{productName}} 重启前无需询问即可运行工具。",
+      "approval_trust_hint": "批准此请求，并让此团队成员在 {{productName}} 重启前无需询问即可运行工具。由后台任务启动的轮次仍可能询问。",
       "reopen_main_chat": "打开主聊天",
       "worker_approval_waiting": "正在 {{name}} 中等待批准",
       "worker_open_conductor": "打开 {{name}}",

@@ -565,10 +565,12 @@ def _audit_card_turn_decline(
     tier: str,
     held: bool = False,
     web_term: str = "",
+    wake: str = "",
 ) -> None:
     """Record that an auto-approve was withheld because the turn is a Dashboard card's,
-    the call is under a held Bot limit, or an organisation's ``ask`` rule names its web
-    term (*web_term*, ``web_ask_rule.needs_person``).
+    the call is under a held Bot limit, an organisation's ``ask`` rule names its web
+    term (*web_term*, ``web_ask_rule.needs_person``), or the turn is a job's wake that
+    does not follow the chat's mode (*wake*, ``background_tasks.wake_mode_hold``).
 
     Written only for the tiers that decide without asking anyone (the hook
     auto-approve list and session trust or YOLO), where the grant WOULD have applied.
@@ -584,6 +586,9 @@ def _audit_card_turn_decline(
         from kiro_crew.person_ask import decline_audit
 
         error, reason = decline_audit(web_term)
+    elif wake:
+        error = "a background job's end started the turn, which does not follow the chat's mode"
+        reason = wake
     else:
         error = "the turn was started by a Dashboard card, which never inherits an auto-approval"
         reason = "card_origin_turn"
@@ -656,6 +661,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # Set only by a deny-rules refusal this request may override (below), and read
     # by _on_permission_prompt's card; every request starts with none.
     turn._deny_override = None
+    turn._mode_set_aside = ""
     # Set once the gate below has fired this request's PreToolUse hooks and they
     # passed. The trust arm and _on_permission_prompt's approved answer read it so
     # the hooks run once per call; every request starts unfired.
@@ -1568,7 +1574,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
         slot_trusted = False
         yolo_active = False
+        if turn._card_origin and _child_grant_eligible:
+            turn._mode_set_aside = "card_turn"
     if _bg().wake_takes_no_grant(turn, slot):
+        if slot_trusted or yolo_active:
+            _hold = _bg().wake_mode_hold(slot) or "wake_asks_nobody"
+            _audit_card_turn_decline(
+                session_key=session_key, slot=slot, event=event, tier="trust", wake=_hold
+            )
+            if _child_grant_eligible:  # else no mode answers it, whatever the turn
+                turn._mode_set_aside = _hold
         slot_trusted = yolo_active = False  # a job's wake: the background-turn mode rule
     # Approve for me: KAS's own verdict that it would run this call. It approves
     # the call here, where Trust and YOLO do, so every check above has already run

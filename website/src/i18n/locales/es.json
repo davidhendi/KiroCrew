@@ -2508,6 +2508,11 @@
       "trusted_channel_still_asks": "Aprobado esta vez — por la configuración del shell de este host, @{{role}} seguirá preguntando cada vez",
       "title_wants_to_run": "<title/> quiere ejecutarse"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Pregunta incluso con Confianza o YOLO: una tarea en segundo plano inició este turno y la vista previa de Crew compartida está activada.",
+      "wake_others_wrote": "Pregunta incluso con Confianza o YOLO: una tarea en segundo plano inició este turno y puede que alguien más haya escrito en el chat.",
+      "card_turn": "Pregunta incluso con Confianza o YOLO: una tarjeta del panel, una aplicación o un mensaje de un canal inició este turno."
+    },
     "approvalSubagent": {
       "asked_by": "Solicitado por el subagente {{name}}",
       "task_line": "Tarea: {{task}}"
@@ -7479,7 +7484,7 @@
       "approval_approve": "Aprobar",
       "approval_reject": "Rechazar",
       "approval_trust": "Confiar en este miembro del equipo",
-      "approval_trust_hint": "Aprueba esto y deja que este miembro del equipo use herramientas sin preguntar hasta que {{productName}} se reinicie.",
+      "approval_trust_hint": "Aprueba esto y deja que este miembro del equipo use herramientas sin preguntar hasta que {{productName}} se reinicie. Un turno que inicia una tarea en segundo plano aún puede preguntar.",
       "reopen_main_chat": "Abrir chat principal",
       "worker_approval_waiting": "Esperando aprobación en {{name}}",
       "worker_open_conductor": "Abrir {{name}}",

@@ -180,6 +180,9 @@ async def test_the_withheld_trust_is_written_to_the_audit_log(tmp_path):
         {"reason": "card_origin_turn", "tier": "trust"}
     ]
     assert _rows(audit, "auto_approved") == []
+    # The card says which rule kept the chat's Trust off the call.
+    [card] = [m for m in slot.messages if m.get("role") == "permission"]
+    assert json.loads(card["cls"])["mode_set_aside"] == "card_turn"
 
 
 @pytest.mark.asyncio
