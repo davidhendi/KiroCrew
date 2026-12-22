@@ -18,7 +18,16 @@ The input the key sits in decides how the value is read:
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
   ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
   ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:`` (after
-  PowerShell's ``$env:`` drive a quoted one too, read as after ``export``);
+  PowerShell's ``$env:`` drive a quoted one too, with or without blanks on either side
+  of the ``=`` (a written ``\\t``, JSON's tab, a blank there), read as PowerShell's string
+  literal (``''``, a backtick-escaped or doubled ``"``, also in JSON's spelling; in a ``"``
+  value a ``\\"`` closes it, its ``\\`` a plain character as PowerShell reads it) up to
+  its own closing quote when that comes before the end of the string the drive sits in
+  (for a ``'`` value, that string is taken at the deepest escape level any ``"`` before
+  the drive on its line is written at, none when there is none; in it a ``\\"`` reads as
+  an escaped quote, as the Windows argument rules and JSON read it; when the line starts
+  more than 512 characters before the drive, any ``"`` ends that string) and the value
+  passes the check, else to its first quote as after ``export``);
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
   line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
@@ -74,6 +83,8 @@ _ELIDED_VENDOR_PREFIXES = frozenset(
     if len(p) >= 3  # a one- or two-character prefix (``M``, ``AC``, a digit) names no vendor
 )
 LITERAL_MAX = 512
+# A level (:func:`_quote`) deeper than any quote a line of LITERAL_MAX characters can write.
+_ANY_LEVEL = 16
 # An unquoted literal ends at a blank, a separator another field starts after, or a quote.
 _LITERAL_STOPS = frozenset(" \t\r\n;&,\"'")
 # Later on a line, other than after ``;``, it also ends at a closing bracket
@@ -86,8 +97,9 @@ _COLON_STOPS = _INLINE_STOPS | frozenset(":")
 # a binding or a pattern (``:api-key="apiKey"``, ``s:token="[^"]*":...:``), ``=>`` is a
 # Ruby hash key (``{:password=>pw}``) and ``=|`` ends a search's alternative
 # (``grep -E 'ERROR:db:password=|ERROR:db:token='``). After PowerShell's ``$env:`` drive a
-# quoted value is read as after ``export``, but not a double-quoted whole scoped variable
-# (``"$env:OTHER"``), or one the drive's string closes before (:func:`_quoted_on_the_env_drive`).
+# quoted value is read as PowerShell's string literal (:func:`_drive_value`), but not a
+# double-quoted whole scoped variable (``"$env:OTHER"``), or one the drive's string closes
+# before (:func:`_quoted_on_the_env_drive`).
 _AFTER_COLON_UNREAD = frozenset(">|\"'\\")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
@@ -229,13 +241,20 @@ class _Reader:
             raise _More
         return ""
 
-    def blanks(self, j: int, at_least: int = 0) -> int | None:
-        k = j
-        while self.at(k) in _BLANKS and self.at(k) != "":
-            k += 1
-            if k - j > MAX_BLANKS:
+    def blanks(self, j: int, at_least: int = 0, escaped_tab: bool = False) -> int | None:
+        """Where the blanks at *j* end; with *escaped_tab*, a written ``\\t`` is one too."""
+        k, count = j, 0
+        while True:
+            if self.at(k) in _BLANKS and self.at(k) != "":
+                k += 1
+            elif escaped_tab and self.at(k) == "\\" and self.at(k + 1) == "t":
+                k += 2
+            else:
+                break
+            count += 1
+            if count > MAX_BLANKS:
                 return None
-        return k if k - j >= at_least else None
+        return k if count >= at_least else None
 
 
 def _reads_as_code(value: str, key: str, context: str) -> bool:
@@ -280,13 +299,13 @@ def _closes(rd: _Reader, e: int, closer: str) -> bool:
 
 
 def _literal_gate(
-    rd: _Reader, vs: int, closer: str, key: str, context: str = _CODE
+    rd: _Reader, vs: int, closer: str, key: str, context: str = _CODE, end: int | None = None
 ) -> tuple[int, int, str] | None:
     """A written credential value after a credential label (gate ``secret_literal``)."""
     text, n = rd.orig, rd.n
     if closer:
-        e = vs
-        while True:
+        e = vs if end is None else end
+        while end is None:
             ch = rd.raw(e)
             if ch in ("", "\n", "\r") or e - vs > LITERAL_MAX or _closes(rd, e, closer):
                 break
@@ -485,26 +504,122 @@ def _one_scoped_variable(rd: _Reader, vs: int, closer: str) -> bool:
     return _closes(rd, e, closer)
 
 
-def _quoted_on_the_env_drive(rd: _Reader, ks: int, ke: int) -> bool:
+def _quoted_on_the_env_drive(rd: _Reader, ks: int, vs: int) -> bool:
     """Whether the ``:`` before a key ends PowerShell's ``$env`` drive (``$Env``, ``$ENV``)
-    and the value after its ``=`` opens with ``'``, ``"`` or ``\\"`` (``$env:API_KEY='...'``),
-    to be read as after ``export``; not when the drive's string closes right after the ``=``
-    or the value's opening quote (``"$env:PASSWORD=" + pw``, ``"$env:API_KEY='" + key``), nor
-    for a double-quoted whole scoped variable such as ``"$env:OTHER"``, which is not read."""
+    and the value at *vs*, after the ``=``, opens with ``'``, ``"`` or ``\\"``
+    (``$env:API_KEY='...'``, ``$env:API_KEY = '...'``), to be read by :func:`_drive_value`
+    as PowerShell's string literal, else as after ``export``; not when the drive's string
+    closes where the value opens or right after its opening quote (``"$env:PASSWORD=" + pw``,
+    ``"$env:API_KEY='" + key``), nor for a double-quoted whole scoped variable such as
+    ``"$env:OTHER"``, which is not read."""
     ds = ks - 5
     if ds < 0 or ascii_lower(rd.text[ds : ks - 1]) != "$env":
         return False
-    after = rd.at(ke + 1)
-    if after == "\\" and rd.at(ke + 2) == '"':
+    after = rd.at(vs)
+    if after == "\\" and rd.at(vs + 1) == '"':
         opener = '\\"'
     elif after in ("'", '"'):
         opener = after
     else:
         return False
-    if opener != "'" and _one_scoped_variable(rd, ke + 1 + len(opener), opener):
+    if opener != "'" and _one_scoped_variable(rd, vs + len(opener), opener):
         return False
-    ends = (ke, ke + len(opener))
+    ends = (vs - 1, vs - 1 + len(opener))
     return not ds or not any(_closes_its_string(rd.text, ds, e, rd.text[ds - 1]) for e in ends)
+
+
+def _quote(rd: _Reader, lo: int, e: int) -> tuple[int, int]:
+    """``(level, width)`` of the ``"`` at *e*, read back to no further than *lo*.
+
+    Its level is how deep in JSON it is written, read from the ``\\`` run right before it:
+    0 for ``"``, 1 for ``\\"``, 2 for ``\\\\\\"``, the rest of a longer run being written
+    backslashes (``\\\\"`` is one and a ``"`` at 0). Its width is how many characters
+    PowerShell's escape of it at that level spans from *e*: 1 when an odd run of backticks
+    comes right before that spelling, the pair when the same-level quote follows at once
+    (``""``, ``\\"\\"``), else 0: a quote that opens or closes a string.
+    """
+    b = e
+    while b > lo and rd.raw(b - 1) == "\\":
+        b -= 1
+    t = b
+    while t > lo and rd.raw(t - 1) == "`":
+        t -= 1
+    run, q = e - b, 0
+    while run >> q & 1:
+        q += 1
+    twin = "\\" * ((1 << q) - 1) + '"'
+    if run >> q == 0 and (b - t) % 2:
+        return q, 1
+    return q, (1 + len(twin)) if _closes(rd, e + 1, twin) else 0
+
+
+def _ps_literal_end(rd: _Reader, vs: int, closer: str, level: int) -> int | None:
+    """Where the PowerShell string literal read from *vs* closes: its *closer* ``'``, or
+    the start of its closing ``"`` as written at *level* (``\\"`` at 1); None if none.
+
+    A ``'`` literal keeps a ``''``, and a ``"`` escaped at *level* (:func:`_quote`) or
+    written deeper; any other ``"`` ends the string the literal sits in, so None. A ``"``
+    literal keeps a ``"`` escaped at *level*; it closes on a ``"`` written at *level* with
+    no escape, or on one written deeper (``\\"`` at 0), which PowerShell reads as a ``\\``
+    and the closing quote, the extra backslashes staying in the value; a ``"`` written
+    shallower ends the string the literal sits in, so None. The read also stops, with None,
+    at the line end or :data:`LITERAL_MAX` characters on.
+    """
+    e = vs
+    while (ch := rd.raw(e)) not in ("", "\n", "\r") and e - vs <= LITERAL_MAX:
+        if ch == closer == "'":
+            if rd.raw(e + 1) != "'":
+                return e
+            e += 1
+        elif ch == '"':
+            q, width = _quote(rd, vs, e)
+            if closer == '"' and (q > level or (q == level and not width)):
+                return e - (1 << level) + 1
+            if q < level or (q == level and not width):
+                return None
+            e += max(width, 1) - 1
+        e += 1
+    return None
+
+
+def _enclosing_level(rd: _Reader, ds: int) -> int:
+    """The level (:func:`_quote`) taken for the ``"`` string the drive at *ds* sits in: the
+    deepest any ``"`` before *ds* on its line (after its last ``\\n`` or ``\\r``) is
+    written at, -1 when there is none (no string, so a ``"`` in a ``'`` value is part of it).
+
+    The line is not parsed for the string actually open there: read as PowerShell or as
+    JSON it is misread by the other (a backtick, a doubled ``"`` or an apostrophe means
+    something in one and nothing in the other), and a level read too shallow lets a ``'``
+    value's read run past the string the drive sits in, while one read too deep only ends
+    it at an earlier ``"`` (the value then ends at its first ``'``). With no line start
+    within :data:`LITERAL_MAX` before *ds* the level is unknown and is :data:`_ANY_LEVEL`:
+    every ``"``, in any spelling, ends a ``'`` value's read there.
+    """
+    text = rd.orig
+    lo = max(0, ds - LITERAL_MAX)
+    s = max(text.rfind("\n", max(0, lo - 1), ds), text.rfind("\r", max(0, lo - 1), ds)) + 1
+    if not s and lo:
+        return _ANY_LEVEL
+    level, e = -1, text.find('"', s, ds)
+    while e != -1:
+        level = max(level, _quote(rd, s, e)[0])
+        e = text.find('"', e + 1, ds)
+    return level
+
+
+def _drive_value(rd: _Reader, ks: int, vs: int, gate: str, key: str) -> tuple[int, int, str] | None:
+    """The quoted value at *vs* set on the ``$env:`` drive. For ``secret_literal`` it is
+    read as PowerShell's string literal (:func:`_ps_literal_end`), a ``'`` one at the
+    level :func:`_enclosing_level` takes for the string the drive sits in; if that does not
+    close or gates nothing, it is read as any quoted value, to its first quote."""
+    if gate == "secret_literal":
+        opener = '\\"' if rd.raw(vs) == "\\" else rd.raw(vs)
+        level = _enclosing_level(rd, ks - 5) if opener == "'" else len(opener) - 1
+        e = _ps_literal_end(rd, vs + len(opener), opener[-1], level)
+        found = None if e is None else _literal_gate(rd, vs + len(opener), opener, key, end=e)
+        if found is not None:
+            return found
+    return _value_after_sep(rd, vs, gate, key)
 
 
 def _read_input(
@@ -582,6 +697,12 @@ def _read_input(
         flush = sep == "=" and sep_at == ke and k == j
         context = _LITERAL if flush else (_YAML if sep == ":" else _INI)
         return _value_after_sep(rd, k, gate, key, context)
+    # PowerShell's ``$env:`` drive with a quoted value, blanks or none either side of ``=``.
+    if prev == ":":
+        j = rd.blanks(ke, escaped_tab=True)
+        k = rd.blanks(j + 1, escaped_tab=True) if j is not None and rd.at(j) == "=" else None
+        if k is not None and _quoted_on_the_env_drive(rd, ks, k):
+            return _drive_value(rd, ks, k, gate, key)
     # ``KEY=value`` glued after a blank, a shell separator, a comma, a colon or an opening
     # quote or bracket. Why quotes and brackets are read:
     # docs/decisions/*-redaction-masks-assignments-after-a-quote-or-bracket.md
@@ -590,9 +711,7 @@ def _read_input(
         and nxt == "="
         and rd.at(ke + 1) != "="
         and not (
-            prev == ":"
-            and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
-            and not _quoted_on_the_env_drive(rd, ks, ke)
+            prev == ":" and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
         )
         and not _closes_its_string(text, ks, ke, prev)
     ):

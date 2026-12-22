@@ -232,6 +232,115 @@ def test_a_quoted_value_set_on_the_environment_drive_is_masked(drive: str) -> No
         assert redact(text)[0] == text
 
 
+@pytest.mark.parametrize("drive", ["$env:", "$Env:", "$ENV:"])
+def test_a_quoted_value_on_the_environment_drive_is_read_as_a_powershell_string(
+    drive: str,
+) -> None:
+    v = "FAKEfake0000TESTtest1111"
+    # Each quote kind with what PowerShell keeps inside it: ``''`` in single quotes, a
+    # backtick-escaped or doubled ``"`` in double quotes.
+    single = (f"'{v}'", "'ab''cdEFGH12'", "'ab\"c''dEFGH\"12'", "'$3cr!tPa55w0rdFAKE'")
+    double = (f'"{v}"', '"abc`"defghi"', '"abc""defghi"')
+    blanks = (("", ""), (" ", ""), ("", " "), (" ", " "), ("  ", "  "), ("\t", "\t"), ("\t", ""))
+    for quoted in single + double:
+        for left, right in blanks:
+            # Only the value between its quotes is masked: plain, as a JSON string (a tab
+            # there is ``\t``), and mid-string before a field holding an apostrophe.
+            line = f"{drive}API_KEY{left}={right}{quoted}; ./deploy.ps1"
+            masked = line.replace(quoted, f"{quoted[0]}{TAG}{quoted[-1]}")
+            assert redact(line)[0] == masked
+            assert redact(json.dumps({"command": line}))[0] == json.dumps({"command": masked})
+            after = {"error": "It's done"}
+            text = json.dumps({"command": f"cd x; {line}", **after})
+            assert redact(text)[0] == json.dumps({"command": f"cd x; {masked}", **after})
+            if quoted in double:
+                continue
+            # Inside ``pwsh -Command "..."``, where the value's ``"`` is written ```"``.
+            written = quoted.replace('"', '`"')
+            nested = f'pwsh -Command "cd x; {line.replace(quoted, written)}"'
+            masked = nested.replace(written[1:-1], TAG)
+            assert redact(nested)[0] == masked
+            assert redact(json.dumps({"command": nested}))[0] == json.dumps({"command": masked})
+    # A line starting 512 characters before the drive is still read from its start.
+    line = "x\n" + "y" * 511 + f" {drive}API_KEY='ab\"c''dEFGH\"12'"
+    assert redact(line)[0] == line.replace("ab\"c''dEFGH\"12", TAG)
+
+
+@pytest.mark.parametrize("drive", ["$env:", "$Env:", "$ENV:"])
+def test_a_drive_value_with_no_close_ends_at_its_first_quote_and_a_reference_stays(
+    drive: str,
+) -> None:
+    # No closing ``'`` past the ``''`` before the string the drive sits in closes, or a
+    # placeholder after it: the value ends at its first ``'``. A ``\\`` before a ``"`` is
+    # written, not an escape: that ``"`` closes the value.
+    for eq in ("=", " = "):
+        cut = f"{drive}API_KEY{eq}'abcdEFGH12''"
+        pwsh = f'pwsh -Command "{cut}"; echo it\'s fine'
+        for text in (
+            json.dumps({"command": f"cd x; {cut}", "error": "It's incomplete"}),
+            json.dumps(
+                {"output": "y" * 600, "command": f"cd x; {cut}", "error": "It's incomplete"}
+            ),
+            pwsh,
+            json.dumps({"command": pwsh}),
+            # A ``'`` literal holding a ``"`` before the ``pwsh -Command`` string opens.
+            f"Write-Host '\"'; {pwsh}",
+            # The deepest ``"`` before the drive on its line: a string is open at its level.
+            'ERROR got " ' + json.dumps({"command": f"cd x; {cut}", "error": "It's incomplete"}),
+            f'Write-Host "C:\\"; {pwsh}',
+            'ERROR got " '
+            + json.dumps(
+                {
+                    "name": "shell",
+                    "arguments": json.dumps(
+                        {"command": f"cd x; {cut}", "error": "It's incomplete"}
+                    ),
+                }
+            ),
+            'ERROR got " ' + json.dumps({"command": pwsh}),
+            json.dumps({"description": "Set `API_KEY`", "command": pwsh, "error": "It's x"}),
+            json.dumps({"command": f'pwsh -Command "cd x; {"y" * 600} {cut}"; echo it\'s fine'}),
+            # A backtick or an apostrophe earlier on the JSON line.
+            json.dumps(
+                {
+                    "description": "Set `API_KEY`",
+                    "command": f"cd x; {cut}",
+                    "error": "It's incomplete",
+                }
+            ),
+            json.dumps({"a": "run `ls`", "command": f"cd x; {cut}", "error": "It's incomplete"}),
+            "INFO tool's args: "
+            + json.dumps(
+                {
+                    "description": "the user's key",
+                    "command": f"cd x; {cut}",
+                    "error": "It's incomplete",
+                }
+            ),
+            cut,
+            f"{cut}xxxxxxxxxx'",
+        ):
+            assert redact(text)[0] == text.replace("abcdEFGH12", TAG)
+        line = f'{drive}PASSWORD{eq}"C:\\certs\\pfx\\"; Import-PfxCertificate -FilePath "x.pfx"'
+        masked = f'{drive}PASSWORD{eq}"{TAG}"; Import-PfxCertificate -FilePath "x.pfx"'
+        assert redact(line)[0] == masked
+        assert redact(json.dumps({"command": line}))[0] == json.dumps({"command": masked})
+    # What stays as written after a glued ``=`` stays with blanks on either side too.
+    for eq in (" =", "= ", " = ", "\t=\t"):
+        for line in (
+            f'{drive}API_KEY{eq}"$secret"',
+            f'{drive}GH_TOKEN{eq}"$env:GITHUB_TOKEN"',
+            f"{drive}API_KEY{eq}''; Write-Output 'ready to go now'",
+            f'{drive}API_KEY{eq}"your-api-key"',
+            f"{drive}API_KEY{eq}'<your-api-key>'",
+            f"{drive}API_KEY{eq}Read-Host 'key'",
+            f'Write-Host "{drive}PASSWORD{eq}" + $pw + " done"',
+            f'cmd = "{drive}API_KEY{eq}\'" + api_key + "\'"',
+        ):
+            for text in (line, json.dumps({"command": line})):
+                assert redact(text)[0] == text
+
+
 @pytest.mark.parametrize(
     ("inner", "masked"),
     [
