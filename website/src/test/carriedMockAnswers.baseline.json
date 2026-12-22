@@ -126,6 +126,7 @@
     "src/components/CommandPalette.test.tsx": [
       "H.allProvider.search",
       "H.navReturn.claimKey",
+      "H.recentResult.onAltActivate",
       "H.sessionsProvider.search"
     ],
     "src/components/ConcurrencyCutChip.test.tsx": [
@@ -318,6 +319,9 @@
       "cancel",
       "workRead"
     ],
+    "src/pages/desktop-agent/DesktopAgentPage.test.tsx": [
+      "bridge.setPanelSize"
+    ],
     "src/pages/developer/DeepSeekKeyCard.test.tsx": [
       "api.kirocrewConfig"
     ],
@@ -425,7 +429,8 @@
       "api.updateKirocrewAgent"
     ],
     "src/pages/members/MembersPage.sidePanel.test.tsx": [
-      "api.teams.list"
+      "api.teams.list",
+      "paneSearchOpen.fn"
     ],
     "src/pages/members/MembersPage.teams.test.tsx": [
       "api.chatSlotDetail",
@@ -664,11 +669,6 @@
       "getApp",
       "listRegistry"
     ],
-    "src/test/AppSdkBrowserView.test.tsx": [
-      "writes.chat",
-      "writes.claim",
-      "writes.release"
-    ],
     "src/test/AppSdkMessageRenderersCov80.test.tsx": [
       "mockedCopy"
     ],
@@ -676,22 +676,90 @@
       "api.chatSlotApproveForMe"
     ],
     "src/test/ArtifactDetailPage.anchoredComments.test.tsx": [
-      "api.postArtifactComment",
+      "api.createChatSlot",
       "api.sandboxDocUrl"
     ],
+    "src/test/ArtifactDetailPage.companionChat.test.tsx": [
+      "api.postArtifactComment"
+    ],
     "src/test/ArtifactDetailPage.copy.test.tsx": [
+      "api.artifactVersion",
       "copyToClipboard"
     ],
-    "src/test/ArtifactDetailPage.saveConflict.test.tsx": [
-      "api.artifact",
-      "api.artifactEvents",
+    "src/test/ArtifactDetailPage.headingRail.test.tsx": [
+      "api.artifact"
+    ],
+    "src/test/ArtifactDetailPage.leaveGuard.test.tsx": [
+      "api.updateArtifact"
+    ],
+    "src/test/ArtifactDetailPage.maskedEdit.test.tsx": [
+      "api.artifactVersion",
       "api.artifactVersions"
     ],
-    "src/test/ArtifactLiveReload.wiring.test.tsx": [
-      "api.artifact"
+    "src/test/ArtifactDetailPage.newBlank.test.tsx": [
+      "api.artifact",
+      "api.setArtifactPinned"
+    ],
+    "src/test/ArtifactDetailPage.popoutNav.test.tsx": [
+      "api.artifactComments",
+      "api.chatSlotContext",
+      "api.createChatSlot"
+    ],
+    "src/test/ArtifactDetailPage.saveConflict.test.tsx": [
+      "api.artifactVersion",
+      "api.updateArtifact"
+    ],
+    "src/test/ArtifactDetailPage.test.tsx": [
+      "api.artifactVersion",
+      "api.chatSlotContext",
+      "api.createChatSlot",
+      "api.overwriteRemote",
+      "api.pullLatest",
+      "api.setArtifactPinned",
+      "api.updateArtifact",
+      "api.upstreamStatus"
+    ],
+    "src/test/ArtifactDetailPageCoverage.test.tsx": [
+      "api.artifact",
+      "api.artifactComments",
+      "api.artifactDownloadUrl",
+      "api.artifactVersion",
+      "api.artifactVersions",
+      "api.chatSlotContext",
+      "api.chatSlots",
+      "api.createChatSlot",
+      "api.deleteArtifactComment",
+      "api.editArtifactComment",
+      "api.getArtifactPublishProviders",
+      "api.markCommentReview",
+      "api.overwriteRemote",
+      "api.postArtifactComment",
+      "api.pullLatest",
+      "api.reopenComment",
+      "api.replyArtifactComment",
+      "api.resolveComment",
+      "api.setArtifactPinned",
+      "api.updateArtifact",
+      "api.upstreamStatus"
+    ],
+    "src/test/ArtifactSendToSession.test.tsx": [
+      "api.createChatSlot"
+    ],
+    "src/test/ArtifactsPage.chatScope.test.tsx": [
+      "api.artifacts",
+      "api.chatFolders"
     ],
     "src/test/ArtifactsPage.moveUndo.test.tsx": [
       "api.updateArtifactFolder"
+    ],
+    "src/test/ArtifactsPage.test.tsx": [
+      "api.artifact",
+      "api.artifactFolders",
+      "api.artifactSessionDocs",
+      "api.createArtifact",
+      "api.deleteArtifact",
+      "api.materializeArtifact",
+      "api.setArtifactPinned"
     ],
     "src/test/AssistantMessage.quote.test.tsx": [
       "copySessionLink"
@@ -701,15 +769,6 @@
     ],
     "src/test/BottomTerminalPanel.popout.test.tsx": [
       "isPopoutOpen"
-    ],
-    "src/test/BrowserLiveCard.test.tsx": [
-      "writes.visibility"
-    ],
-    "src/test/BrowserLiveCardCanvas.test.tsx": [
-      "writes.input"
-    ],
-    "src/test/BrowserLiveLoopHandback.test.tsx": [
-      "writes.release"
     ],
     "src/test/BrowserLiveStage.memoryRebuilds.test.tsx": [
       "api.browserLiveRecording"
@@ -722,11 +781,17 @@
       "getApp",
       "listApps"
     ],
-    "src/test/ChannelPage.clearContext.test.tsx": [
-      "api.channelClearContext"
+    "src/test/CfgTabCoverage.test.tsx": [
+      "api.createWorkspace",
+      "api.deleteWorkspace",
+      "api.updateWorkspace"
     ],
-    "src/test/ChannelPageCoverage.test.tsx": [
-      "api.channelApproveAgent"
+    "src/test/ChannelPage.departedSeat.test.tsx": [
+      "api.channelGet"
+    ],
+    "src/test/ChannelPage.failedSave.test.tsx": [
+      "api.channelAddAgent",
+      "api.channelCreate"
     ],
     "src/test/ChannelsPanel.test.tsx": [
       "api.getTelegramConfig"
@@ -811,6 +876,9 @@
     "src/test/ChatPage.busySendSurfaces.test.tsx": [
       "api.getDecisionsConsent"
     ],
+    "src/test/ChatPage.closedSessionProvider.test.tsx": [
+      "apiMocks.resumeChatSlot"
+    ],
     "src/test/ChatPage.crewAutoOpen.test.tsx": [
       "api.chatSlots",
       "mocked.createChatSlot",
@@ -826,6 +894,11 @@
     ],
     "src/test/ChatPage.dictationNote.test.tsx": [
       "api.sendChat"
+    ],
+    "src/test/ChatPage.dockSearchClose.test.tsx": [
+      "apiMocks.chatFolders",
+      "apiMocks.chatHistoryAround",
+      "apiMocks.chatHistorySearch"
     ],
     "src/test/ChatPage.drawerBackClose.test.tsx": [
       "api.createChatSlot"
@@ -898,6 +971,10 @@
       "api.chatSlotModel",
       "api.chatSlotProject"
     ],
+    "src/test/ChatPage.titleRenamePin.test.tsx": [
+      "apiMocks.chatSlots",
+      "apiMocks.renameSlot"
+    ],
     "src/test/ChatPage.waitsForPendingOpen.test.tsx": [
       "api.createChatSlot"
     ],
@@ -905,12 +982,19 @@
       "forkChatSlot"
     ],
     "src/test/ChatPageCoverage.test.tsx": [
+      "apiMocks.autonudgeForSlot",
+      "apiMocks.chatSlotDetail",
+      "apiMocks.createChatSlot",
+      "apiMocks.dashboardConfig",
+      "apiMocks.monitorForSlot",
+      "apiMocks.slackLink",
       "detail"
     ],
     "src/test/ChatPageFollowup.test.tsx": [
       "api.sendChat"
     ],
     "src/test/ChatPageMoreCoverage.test.tsx": [
+      "apiMocks.kirocrewConfig",
       "apiSpy('chatSlotDetail')",
       "apiSpy('chatSlotProject')",
       "apiSpy('createChatSlot')",
@@ -1180,6 +1264,9 @@
     "src/test/ElicitationCard.test.tsx": [
       "post"
     ],
+    "src/test/EmbedComponents.test.tsx": [
+      "bridgeWindow.__kirocrewReportSlotTitle"
+    ],
     "src/test/EmbedTabStripCoverage.test.tsx": [
       "createSlot"
     ],
@@ -1380,6 +1467,7 @@
       "api.fileDiff"
     ],
     "src/test/MarkdownPanel.test.tsx": [
+      "api.artifact",
       "api.invokeFileMenuItem"
     ],
     "src/test/MarkdownPanel.watchVisibleTab.test.tsx": [
@@ -1624,12 +1712,6 @@
     ],
     "src/test/PublishHub.visibilityChoice.test.tsx": [
       "fetchSpy"
-    ],
-    "src/test/QuickAsk.test.tsx": [
-      "writes.answer"
-    ],
-    "src/test/QuickAskVault.test.tsx": [
-      "writes.answer"
     ],
     "src/test/RegistryManager.test.tsx": [
       "mockRefreshRegistries",
@@ -1876,9 +1958,6 @@
     "src/test/SnipOverlay.test.tsx": [
       "canvasToFile"
     ],
-    "src/test/SpriteRendererFrameDetection.test.tsx": [
-      "probeCtx.getImageData"
-    ],
     "src/test/SteeringTab.test.tsx": [
       "mockApi.steeringFile",
       "mockApi.updateSteering"
@@ -2034,10 +2113,16 @@
     "src/test/appSdkScopedApi.test.tsx": [
       "fetchMock"
     ],
-    "src/test/canvasNavigation.test.tsx": [
-      "api.artifact",
+    "src/test/canvasDetailPage.test.tsx": [
+      "api.artifactVersion",
       "api.createChatSlot",
-      "api.updateArtifact"
+      "api.getArtifactPublishProviders",
+      "api.overwriteRemote",
+      "api.publishProviders",
+      "api.pullLatest",
+      "api.setArtifactPinned",
+      "api.updateArtifact",
+      "api.upstreamStatus"
     ],
     "src/test/chatHeaderStopDot.test.tsx": [
       "mockGet"
@@ -2222,14 +2307,6 @@
     ],
     "src/test/useBrandingDirectLocal.test.tsx": [
       "brandingMock"
-    ],
-    "src/test/useBrowserLive.store.test.ts": [
-      "writes.close",
-      "writes.input",
-      "writes.open",
-      "writes.release",
-      "writes.reopen",
-      "writes.visibility"
     ],
     "src/test/useFontOptions.test.ts": [
       "detect.queryLocalFonts"
