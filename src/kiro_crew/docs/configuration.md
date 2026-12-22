@@ -1067,6 +1067,18 @@ edited on Settings → Browser and applies without a restart.
 | `files.diff_cache_max_bytes` | The most disk space, in bytes, the file viewer's diff cache (`~/.kiro/crew/file-diff-cache`) may use. When a new diff takes it past this size, the diffs you looked at longest ago are deleted first. Loads clamped to 64 MiB to 1 TiB. Read when each diff is stored, so a change needs no restart | `4294967296` |
 | `files.snapshot_store_max_bytes` | Disk space, in bytes, for the whole before and after copies of large files a chat turn changed, kept under `~/.kiro/crew/file-snapshots/` so the Files tab can show the complete diff of a change too large for the chat record. Past it the least recently viewed copies are removed, and that change's diff says its snapshot expired. `0` keeps no copies | `2147483648` |
 
+### App hosts
+
+Limits on the remote hosts an app launches through its hosts grant (`permissions.hosts`;
+an app's agent tools use it). An agent cannot change these: `config.json` is read-only
+inside its sandbox.
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `app_hosts.max_live_per_app` | The most hosts one app may have launched and not removed at once. `0` stops apps from launching hosts. Loads clamped to 0 to 20. Read at each launch | `2` |
+| `app_hosts.lifetime_hours` | How long a host an app launched stands before Kiro Crew removes it (the gateway checks every 5 minutes). An app may ask for less, never more. Loads clamped to 1 to 72. A host keeps the lifetime it was launched with | `4` |
+| `app_hosts.sizes` | The size keys an app may launch a host with, one list for every lane. The EC2 tiers are `light`, `balanced`, `power` and their `-x86` forms; another lane an edition offers has its own size keys, which that lane documents. To let apps use another lane, add its keys to the list, for example `kirocrew config set app_hosts.sizes '["light", "light-x86", "<that lane's key>"]'`. A key a lane does not know fails that lane's launch. Empty stops apps from launching hosts | `["light", "light-x86"]` |
+
 ### Skills
 
 | Key | Description | Default |
