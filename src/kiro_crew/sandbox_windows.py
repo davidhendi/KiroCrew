@@ -40,11 +40,17 @@ from kiro_crew.sandbox_argv import (
     _ensure_run_dir,
 )
 from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox
+from kiro_crew.sandbox_seals import (
+    _default_kiro_hooks_dirs,
+    _resolved_kiro_hooks_targets,
+    _resolved_kiro_mcp_registry_targets,
+)
 from kiro_crew.sandbox_tiers import (
     _IN_SANDBOX_LEVEL_VAR,
     _IN_SANDBOX_MARKER,
     _gateway_package_dir,
     _mode_to_level,
+    _resolved_kiro_agents_targets,
     effective_sandbox_mode,
 )
 
@@ -148,6 +154,43 @@ def _resolved(paths: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(os.path.realpath(path) for path in paths if os.path.isabs(path)))
 
 
+def _spelled_and_resolved(paths: Iterable[str]) -> list[str]:
+    """*paths* as spelled and where a link there leads, in order, once each.
+
+    As the seals keep them: a folder that holds a link at one of these names could
+    otherwise remove the link and put a folder of its own there. A relative spelling
+    is read from the working folder, as ``kiro_home()`` reads it, without following links.
+    """
+    spelled = [os.path.abspath(path) for path in paths if path]
+    return list(dict.fromkeys([*spelled, *_resolved(spelled)]))
+
+
+def _kiro_cli_folders() -> list[str]:
+    """The folders Kiro loads hooks, agents and settings from, as spelled and resolved.
+
+    The agents and hooks folders come from the resolvers the Linux and macOS plan
+    seals them with (``sandbox_argv``'s ``kiro_cli_targets``), so a folder one of them
+    adds reaches the mask too. The settings folder is the one beside each default
+    hooks folder, in the same Kiro home. The launcher refuses a folder the harness
+    writes that is, holds, or sits in one of these.
+    """
+    settings = [os.path.join(os.path.dirname(d), "settings") for d in _default_kiro_hooks_dirs()]
+    return _spelled_and_resolved(
+        [*_resolved_kiro_agents_targets(), *_resolved_kiro_hooks_targets(), *settings]
+    )
+
+
+def _kiro_cli_files() -> list[str]:
+    """The user MCP registry files Kiro loads, as spelled and resolved.
+
+    A file, not a folder: a link at ``settings/mcp.json`` can lead anywhere, even into
+    the user folder, so only a folder that holds the file is refused, never every
+    folder beside it. The spellings include a ``KIRO_HOME`` the user set unresolved, so
+    a folder that holds that ``KIRO_HOME`` as a link is refused too.
+    """
+    return _spelled_and_resolved(_resolved_kiro_mcp_registry_targets())
+
+
 def mask_argv(
     argv: Sequence[str],
     *,
@@ -169,8 +212,10 @@ def mask_argv(
     elevated gateway makes for administrators only. *project* is the folder the
     session works in, which the launcher refuses when it is, or holds, the user
     folder or the data home. The plan also names the folders this gateway's own
-    program runs from (its package, its interpreter's environment): a folder the
-    harness writes must neither hold one nor sit in one. The data-home leaves the mask
+    program runs from (its package, its interpreter's environment) and the folders
+    Kiro loads hooks, agents and settings from (:func:`_kiro_cli_folders`): a
+    folder the harness writes must neither hold one nor sit in one. It must not hold
+    a user MCP registry file either (:func:`_kiro_cli_files`). The data-home leaves the mask
     leaves unlabelled (``WINDOWS_MASK_UNHIDDEN_LEAVES``) count as program folders too.
     Its ``ceiling`` lists the policy files the governance variables name that are
     regular files, as their loader spells them and resolved, and its ``own_hosts``
@@ -220,6 +265,8 @@ def mask_argv(
                 ),
             )
         ),
+        "kiro_cli": _kiro_cli_folders(),
+        "kiro_cli_files": _kiro_cli_files(),
         "set_env": {
             _IN_SANDBOX_MARKER: "1",
             _IN_SANDBOX_LEVEL_VAR: _mode_to_level(effective_sandbox_mode(mode)),
