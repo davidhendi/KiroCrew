@@ -106,7 +106,12 @@ export function usePressArm({ ms, awayAttr }: PressArmOptions): PressArm {
     if (!at) box.current = null
     setEl(at)
   }, [])
-  const ready = useCallback(() => readyNow.current, [])
+  // A window move (a display unplugged) fires none of the checks above, so a
+  // press looks again: a card that moved starts its time over.
+  const ready = useCallback(() => {
+    check()
+    return readyNow.current
+  }, [check])
   return { ref, ready, armed, round, ms }
 }
 

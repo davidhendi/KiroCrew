@@ -5577,7 +5577,7 @@
       "custom_answer": "Réponse personnalisée",
       "dismiss": "Ignorer",
       "dismiss_hint": "Ignorer la question fait cesser l’attente d’une réponse par l’agent.",
-      "dismiss_hint_short": "Ignorer : l’exécution continue sans réponse.",
+      "dismiss_hint_short": "Ignorer : l’exécution continue sans réponse.",
       "dismiss_question_without_answering": "Ignorer la question sans répondre",
       "n_still_unanswered": "{{count}} sans réponse",
       "next": "Suivant",

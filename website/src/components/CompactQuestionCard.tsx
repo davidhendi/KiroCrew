@@ -72,10 +72,7 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
     <div ref={press.ref} className="flex min-h-0 w-85 max-w-full flex-col" data-testid="compact-question-card" data-armed={press.armed ? 'true' : 'false'}>
       <div className="flex min-h-9 shrink-0 items-start gap-2 pr-2 pl-10" data-testid="compact-question-head">
         <span className="mt-1.5 inline-flex h-6 min-w-6 shrink-0 items-center justify-center">{lead}</span>
-        <p className="min-w-0 flex-1 pt-2.25 text-[13px] leading-4.5 font-medium break-words text-text-strong">
-          {q.header && <span className="mr-1.5 text-[11px] font-medium tracking-[.04em] text-muted uppercase" data-testid="compact-question-header">{q.header}</span>}
-          <span id={questionTextId}>{q.question}</span>
-        </p>
+        <span className="flex-1" />
         {paged && (
           <span className="mt-1.5 inline-flex shrink-0 items-center gap-0.5 text-[12px] text-muted">
             <IconButton
@@ -108,6 +105,11 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
       </div>
       {/* The body: what scrolls under the head row. */}
       <div className="min-h-0 overflow-y-auto" data-testid="compact-question-body">
+        {/* The question scrolls with its answers, so a long one cannot push them off the panel. */}
+        <p className="pr-2.5 pl-18 text-[13px] leading-4.5 font-medium break-words text-text-strong">
+          {q.header && <span className="mr-1.5 text-[11px] font-medium tracking-[.04em] text-muted uppercase" data-testid="compact-question-header">{q.header}</span>}
+          <span id={questionTextId}>{q.question}</span>
+        </p>
         {/* Named by the question and described by its selection rule; each
             choice says its state with aria-pressed. The panel can put the focus
             on the group (the tray's Ask while the card waits), outside the Tab

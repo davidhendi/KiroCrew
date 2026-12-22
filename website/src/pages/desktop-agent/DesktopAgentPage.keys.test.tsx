@@ -43,6 +43,8 @@ afterEach(() => {
   delete window.computerUseGrantAPI
   delete window.updateAPI
   fx.sendTurn.mockReset()
+  fx.handleApprovalAction.mockReset()
+  fx.setApprovalNotice.mockReset()
   endDesktopAgentPageCase()
 })
 
