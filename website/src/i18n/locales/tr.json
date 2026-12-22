@@ -17049,7 +17049,7 @@
         "import_memory_title": "Belleği içe aktar",
         "import_reloading_display_settings": "İçe aktarma tamamlandı — görüntü ayarlarınızı uygulamak için yeniden yükleniyor…",
         "import_settings_kept": "Bu kurulum şunları kendi haliyle korudu: {{files}}. Bunların yerine arşivdekileri kullanmak için “Dosya seç” yanındaki “Birleştir” seçeneğini “Değiştir” yapın ve yeniden içe aktarın. “Değiştir” önce bu kurulumu yedekler, ardından ayarlarının üzerine arşivdekileri yazar.",
-        "import_skills_held": "Yüklenmeyen beceriler: {{names}}. “Birleştir” bir arşivin becerilerini asla yüklemez. “Değiştir” onları yükler, ancak önce yedek alır ve ardından bu kurulumun tamamını (bellek, cron’lar, çalışma alanı ve beceriler) arşivdekiyle değiştirir.",
+        "import_skills_held": "Yüklenmeyen beceriler: {{names}}. “Birleştir” bir arşivin becerilerini asla yüklemez. “Değiştir” bu becerileri yükler ve diğer yerel verilerin üzerine yazabilir.",
         "import_templates_missing": "Bazı ekipler bu makinede bulunmayan bir ajan şablonu kullanıyor (ekip → şablon): {{crews}}. Bu ekipleri kullanmadan önce eksik şablonları {{folder}} klasörüne kopyalayın.",
         "importing": "İçe aktarılıyor…",
         "include_agent_templates": "Ajan şablonlarını dahil et",
