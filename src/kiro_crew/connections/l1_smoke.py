@@ -45,6 +45,7 @@ from kiro_crew.mcp_discovery import (
     McpServerInfo,
     _needs_authorization,
     downgrade_protocol_version,
+    list_every_page,
     list_servers,
     negotiated_protocol_version,
     redact_mcp_error,
@@ -305,14 +306,11 @@ async def _list_tools(
     *,
     timeout_seconds: float,
 ) -> list[str]:
-    data, _ = await _post(
-        session,
-        url,
-        headers,
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        timeout_seconds=timeout_seconds,
-    )
-    tools = _result_payload(data).get("tools", [])
+    async def ask(request: dict[str, Any]) -> dict[str, Any]:
+        return (await _post(session, url, headers, request, timeout_seconds=timeout_seconds))[0]
+
+    data = await list_every_page(ask, timeout_seconds)
+    tools = _result_payload(data).get("tools")
     if not isinstance(tools, list):
         raise _McpCallError("tools/list did not return a list")
     return [name for tool in tools if isinstance(tool, dict) and (name := tool.get("name", ""))]
