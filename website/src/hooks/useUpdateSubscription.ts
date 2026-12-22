@@ -29,8 +29,9 @@ export function gatewayStopCommand(st: UpdateState | null | undefined): string |
  * Subscribes to the Electron main process's update lifecycle events and mirrors
  * each one into the shared ['update-state'] React Query cache.
  *
- * Must be mounted exactly once at the app root (shell/appShell.tsx) so update events are
- * captured regardless of which page is visible. Settings > About reads this
+ * Must be mounted exactly once at a time: at the app root (shell/appShell.tsx), or
+ * on the setup screen that stands in for the app (KiroPrerequisiteSettingsExit), so
+ * update events are captured regardless of which page is visible. Settings > About reads this
  * cache, and the nav dot reads the availability mirrored below — if the
  * subscription lived only inside About, the dot would never light unless the
  * user opened About first.
@@ -43,9 +44,9 @@ export function gatewayStopCommand(st: UpdateState | null | undefined): string |
  * always wins over the replay: the listener is registered first, and the seed
  * only lands while the cache is still empty.
  *
- * Only two states are worth restoring: a staged build awaiting install
+ * Only three states are worth restoring: an offer awaiting consent ('found'), a staged build awaiting install
  * ('downloaded') and an install failure — the states a reload strands the user
- * without, because nothing re-emits them (the 4h poll is gated off while a
+ * without, because nothing re-emits them soon (the 4h poll is gated off while a
  * build is staged). Everything else is either transient (a check/download in
  * flight keeps emitting live events) or goes stale in a way that misleads — an
  * offline error from hours ago replayed as current reads as "the update lane
@@ -103,7 +104,7 @@ export function useUpdateSubscription() {
       if (disposed) return
       const last = info?.lastState
       if (!last) return
-      const worthRestoring = last.state === 'downloaded'
+      const worthRestoring = last.state === 'found' || last.state === 'downloaded'
         || (last.state === 'error' && last.phase === 'install')
       if (!worthRestoring) return
       // A live event that arrived while the round-trip was in flight is newer
