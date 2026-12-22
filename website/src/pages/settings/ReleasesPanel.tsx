@@ -97,9 +97,27 @@ function linkedRelease(raw: string): string {
   return raw.trim().replace(/^v/i, '').split(/[-+]/)[0]
 }
 
+/**
+ * The line a patch release fixes (`0.14`), when it is dated after a release
+ * listed above it. A section's date is its candidate cut (docs/build/changelog.md),
+ * so 0.14.3 can ship after 0.15.0's date; without the line named, the newer
+ * release reads as the older one. Empty for a row in date order.
+ */
+export function laterFixLine(releases: Release[], r: Release): string {
+  const m = /^(\d+\.\d+)\.(\d+)$/.exec(r.version)
+  if (!r.date || !m || m[2] === '0') return ''
+  // By version, not identity: a copied row still finds its place in the list.
+  const index = releases.findIndex(x => x.version === r.version)
+  if (index < 0) return ''
+  const above = releases.slice(0, index)
+  return above.some(x => x.date && x.date < r.date) ? m[1] : ''
+}
+
 /** Small-print date for a row, or the reason it has none. */
-function rowNote(r: Release): string {
-  return r.date || i18nT('pages.settings.releases.row_no_notes')
+function rowNote(releases: Release[], r: Release): string {
+  if (!r.date) return i18nT('pages.settings.releases.row_no_notes')
+  const line = laterFixLine(releases, r)
+  return line ? i18nT('pages.settings.releases.row_date_line_fix', { date: r.date, line }) : r.date
 }
 
 /**
@@ -321,7 +339,7 @@ export default function ReleasesPanel() {
             aria-hidden="true"
           />
           <span className="text-sm font-semibold tabular-nums text-text">{r.version}</span>
-          <span className="ml-auto text-xs text-muted tabular-nums">{rowNote(r)}</span>
+          <span className="ml-auto text-xs text-muted tabular-nums">{rowNote(releases, r)}</span>
         </button>
         {isOpen && (
           <div id={panelId} className="px-2 pb-4 pt-1 sm:pl-8">

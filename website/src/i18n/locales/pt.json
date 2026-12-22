@@ -18758,6 +18758,7 @@
         "list_label": "Versões",
         "load_failed": "Não foi possível carregar as notas de versão.",
         "loading": "Carregando lançamentos…",
+        "row_date_line_fix": "{{date}} · correção da série {{line}}",
         "row_no_notes": "Nenhuma nota escrita",
         "stale_note": "Esta lista vem da sua compilação ({{version}}) e pode não incluir entradas mais recentes.",
         "unavailable": "Nenhuma nota de versão está disponível nesta compilação.",
