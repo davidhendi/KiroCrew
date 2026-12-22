@@ -15,7 +15,8 @@ import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
 import { addNotification, endApprovalRow, isLocalApprovalRow, liveApprovalRows, approvalDecideTarget } from '../../store/notificationsSlice'
 import { resolveApprovalRow, resolveNativeApprovalRows, sseActivityEvent, sseSubagentSpawn, sseSubagentDone, markSubagentApprovalGone, reconcileGoneSubagent } from '../../store/chatSlice'
-import { dispatchMcNotification, dispatchLiveNotification, APPROVAL_KIND } from '../notificationEvent'
+import { dispatchLiveNotification, APPROVAL_KIND } from '../notificationEvent'
+import { ring } from '../smartSound'
 import { loadUnreadOnAttention } from '../unreadOnAttention'
 import { approvalNotificationBody } from '../../lib/approvalNotificationBody'
 import { i18nT } from '../../i18n/t'
@@ -289,6 +290,8 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
               ...withReason(a.id, a.tool),
               _local: true,
               ...(a.deny_override_rule ? { deny_override: true } : {}),
+              ...(a.soft_confirm ? { soft_confirm: a.soft_confirm } : {}),
+              ...(a.aws_first_use ? { aws_first_use: a.aws_first_use } : {}),
               ...(target.slot ? { slot: target.slot } : {}),
               ...crewApprovalTarget(target.slot),
             } as Notification))
@@ -320,7 +323,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         // Approval-blocked chime: the agent is stuck until the user acts.
         // Suppressed during reconnect catch-up (same policy as turn-done).
         if (!reconnecting) {
-          dispatchMcNotification(APPROVAL_KIND)
+          ring(APPROVAL_KIND, { waits: true, slot: noteSlot })
           // Blocked on the user: badge it under the done-or-waiting opt-in.
           // A crew member's wait goes through the arrival rule on its conductor,
           // so a window showing the conductor relays it as read to the others.
@@ -353,6 +356,8 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           ...withReason(target.id, data.tool),
           _local: true,
           ...(typeof data.deny_override_rule === 'string' && data.deny_override_rule ? { deny_override: true } : {}),
+          ...(typeof data.soft_confirm === 'string' && data.soft_confirm ? { soft_confirm: data.soft_confirm } : {}),
+          ...(typeof data.aws_first_use === 'string' && data.aws_first_use ? { aws_first_use: data.aws_first_use } : {}),
           ...(approvalSlot ? { slot: approvalSlot } : {}),
           ...crewTarget,
         } as Notification
