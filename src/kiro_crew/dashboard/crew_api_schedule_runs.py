@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.cron_service.model import CREW_API_TAG_PREFIX
+from kiro_crew.cron_service.model import _AUTO_PAUSE_THRESHOLD, CREW_API_TAG_PREFIX
 from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.chat_runner import _run_chat
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboard_slots
@@ -525,8 +525,10 @@ async def _turn(
         # From here to the running entry nothing awaits, so a pause or revoke of the
         # grant either came before the check above or finds this turn to stop.
         with slot.pending_consumer():
-            # Dispatched: from here a deadline ends a run that started.
+            # Dispatched: from here a deadline ends a run that started, and the run ends
+            # a streak of runs refused before theirs (``_count_unclearable``).
             job.run_never_started = False
+            job.crew_api_refused = 0
             with initiated_by(cron_run_budget(job)):
                 task = spawn_guarded_turn(
                     state,
@@ -684,11 +686,39 @@ def _summary(final: dict[str, Any]) -> str:
     return f"{final['status']}: {error.get('message') or final['status']}"
 
 
+def _count_unclearable(job: Any) -> None:
+    """Count this run of *job*, a recurring schedule refused before dispatch for a reason
+    a retry may not clear, as one more such run in a row (``CronJob.crew_api_refused``,
+    kept with the job), and charge it as a failure once that streak reaches its bound.
+
+    Such a run counts no failure, so this streak stands in for the failure count, as the
+    shared-runtime streak does (``runtime_charge._charge_failure``): at the bound it
+    hands its value over, raising the count to one below the bound so this run's charge
+    lands on it, and each such run after counts one failure. ``record_failure`` and the
+    stored limit then decide the pause, its notice and the backoff, as for any failed
+    run, so a schedule whose conversation was deleted is not refused at every slot for
+    good, across restarts too, and one whose owner chose never to auto-pause backs off
+    instead. The bound is the job's own auto-pause limit, at most
+    ``_AUTO_PAUSE_THRESHOLD`` and never below 2, so one refusal alone (a 500 or 503 can
+    clear) counts nothing. A run whose turn is dispatched ends the streak (``_turn``),
+    and so does a resume that lifts the schedule's auto-pause, with the failure count
+    (``CronService.enable_job``)."""
+    streak = job.crew_api_refused = job.crew_api_refused + 1
+    limit = job.auto_pause_limit()
+    bound = _AUTO_PAUSE_THRESHOLD if limit is None else max(2, min(limit, _AUTO_PAUSE_THRESHOLD))
+    if streak >= bound:
+        job.consecutive_failures = max(job.consecutive_failures, bound - 1)
+        job.record_failure()
+
+
 async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str | None:
     """Run *job*, a schedule of this API, once; its summary. Sets the job's outcome.
 
     A run whose turn did not complete is ``last_status`` ``error`` and counts one
-    failure (``CronJob.record_failure``) unless a person stopped it; a run refused for
+    failure (``CronJob.record_failure``) unless a person stopped it or it was refused
+    before its turn was dispatched (``run_never_started``), though a recurring schedule
+    refused so for a reason a retry may not clear counts failures again after enough
+    such runs in a row (``_count_unclearable``); a run refused for
     its grant is a policy denial (``fire_time_denied``) and counts none; a skipped one
     leaves the last run's outcome as it was (``run_skipped``). A run the cron service
     cancels keeps a ``failed`` Response under its id, is the schedule's last run with
@@ -805,9 +835,17 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             return bot_pause.PAUSED_SKIP
         except Refusal as refusal:
             denied_late = refusal.code in (GRANT_CHANGED, POLICY_DENIED)
-            # A turn still running in its conversation, or no free session: nothing ran.
-            never_started = refusal.status in (409, 429)
+            # Refused while ``run_never_started`` is still set, so before ``_turn``
+            # dispatched the turn: nothing ran, and the refusal counts no failure, whatever
+            # its status, bar a recurring schedule's streak at its bound (``_count_unclearable``).
+            never_started = job.run_never_started and not denied_late
             job.run_never_started = never_started
+            # A busy refusal (409: a turn still running in the conversation; 429: no free
+            # session, or fair admission) can clear on a retry, so that one-shot stays due.
+            # Any other refusal parks the one-shot rather than retry it on every timer pass:
+            # most never clear (a deleted conversation, a prompt too large), and a 500 or 503
+            # is parked as well, though it may be transient.
+            job.refusal_cannot_clear = never_started and refusal.status not in (409, 429)
             refusal_message = refusal.message
             final = answering.response("failed", error=refusal_message)
             kept = False
@@ -820,6 +858,7 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             final["status"] != "completed"
             and never_started
             and not denied_late
+            and not job.refusal_cannot_clear
             and job.schedule.kind == "at"
             and (claim is None or claim.trigger != "manual")
         )
@@ -853,6 +892,8 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             elif never_started:
                 job.run_never_started = True
                 job.quiet_run = quiet
+                if job.refusal_cannot_clear and job.schedule.kind != "at":
+                    _count_unclearable(job)
                 if automatic_refusal:
                     # Bounded by the live jobs: an entry whose schedule was removed
                     # another way (the Schedule page, the CLI, the removal after an

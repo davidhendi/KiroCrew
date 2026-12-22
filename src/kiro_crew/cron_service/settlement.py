@@ -85,6 +85,14 @@ def freeze_terminal_record(
             record.consecutive_failures = ran.consecutive_failures
             record.auto_paused = ran.auto_paused
             count_failure = False
+    if ran is not None and ran is not job:
+        # After a reload, a Crew API schedule's refusal streak is the lower of the run's
+        # and the copy's: the run's dispatch clears the run's, and a resume that lifts an
+        # auto-pause clears the copy's. With no pause or resume since, the copy's is the
+        # one the run started from, so the run's own (its refusal counts it) is the record's.
+        record.crew_api_refused = min(ran.crew_api_refused, job.crew_api_refused)
+        if ran.user_pause_generation == job.user_pause_generation:
+            record.crew_api_refused = ran.crew_api_refused
     if paused_here:
         # ``job`` is the store's copy: the record carries the run's pause, and the
         # settlement's own rules decide whether it lands on ``job``.
@@ -200,11 +208,15 @@ def apply_settlement_record(
         return
     enabled, user_paused = target.enabled, target.user_paused
     auto_paused, failures = target.auto_paused, target.consecutive_failures
+    # A Crew API schedule's refusal streak stands in for the failure count, so it
+    # lands or is kept with it.
+    refused = target.crew_api_refused
     if target.run_generation < record.run_generation:
         apply_run_record(target, record)
     if target.user_pause_generation > record.user_pause_generation:
         target.enabled, target.user_paused = enabled, user_paused
         target.auto_paused, target.consecutive_failures = auto_paused, failures
+        target.crew_api_refused = refused
         return
     started = record.auto_paused_at_start
     owns = not newer_run and (started is None or auto_paused == started)
@@ -219,6 +231,7 @@ def apply_settlement_record(
         if owns:
             target.auto_paused = record.auto_paused
             target.consecutive_failures = record.consecutive_failures
+            target.crew_api_refused = record.crew_api_refused
             pause_at_stored_limit(target, record)
         target.user_paused = user_paused
         target.enabled = enabled and not target.auto_paused
@@ -226,6 +239,7 @@ def apply_settlement_record(
     if owns:
         target.auto_paused = record.auto_paused
         target.consecutive_failures = record.consecutive_failures
+        target.crew_api_refused = record.crew_api_refused
         pause_at_stored_limit(target, record)
     target.user_paused = user_paused or (land_park and record.user_paused)
     target.enabled = enabled and not (

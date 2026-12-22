@@ -228,9 +228,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 job.set_run_result(bot_pause.PAUSED_SKIP)
                 return bot_pause.PAUSED_SKIP
             ran = await crew_api_schedule_runs.fire(self.dashboard_state, job, self.cron_svc)
-            if ran is None and job.failure_recorded:
-                # A turn that ran and failed tells its owner, as every other job's does;
-                # a skip, a stop or a refusal counted no failure.
+            if ran is None and (job.failure_recorded or job.refusal_cannot_clear):
+                # A turn that ran and failed tells its owner, as every other job's does,
+                # and so does a run refused before dispatch for anything but a busy 409
+                # or 429 or a grant or policy denial (``refusal_cannot_clear``, as for a
+                # deleted conversation), though it counts no failure until such refusals
+                # in a row reach their bound. A skip, a stop or a busy refusal tells nothing.
                 await self._alert_cron_failure(job, job.last_error or "")
             return None if ran is None else redact(ran)
 

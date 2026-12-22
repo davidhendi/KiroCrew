@@ -74,6 +74,30 @@ async def test_a_failed_schedule_turn_tells_the_owner_and_a_skip_does_not() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cannot_clear", [True, False])
+async def test_a_refusal_before_dispatch_tells_the_owner_only_when_a_retry_cannot_clear_it(
+    cannot_clear: bool,
+) -> None:
+    # A deleted conversation refuses every run, so its owner hears of it; a busy
+    # conversation clears on a retry and tells nothing. Neither counts a failure.
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    job.created_by = runs.owner_tag(None)
+    gw._alert_cron_failure = AsyncMock(return_value=True)
+
+    async def refused(_state, job, _svc):
+        job.last_status, job.last_error = "error", "no such conversation"
+        job.run_never_started, job.refusal_cannot_clear = True, cannot_clear
+
+    with patch.object(runs, "fire", refused):
+        result, _, _ = await _fire(gw, job)
+    assert (result, job.consecutive_failures) == (None, 0)
+    if cannot_clear:
+        gw._alert_cron_failure.assert_awaited_once_with(job, "no such conversation")
+    else:
+        gw._alert_cron_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_any_other_job_keeps_the_generic_turn() -> None:
     gw, job = _make_gw_for_llm(), _make_llm_job()
     job.created_by = "app:notely"

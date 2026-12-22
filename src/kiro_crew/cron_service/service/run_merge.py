@@ -215,6 +215,7 @@ def _save_held_run_records_locked(self: CronService) -> None:
             job.user_paused = live.user_paused
             job.auto_paused = live.auto_paused
             job.consecutive_failures = live.consecutive_failures
+            job.crew_api_refused = live.crew_api_refused
             if job.id in settlements:
                 # Decided on the live job: the copy is never the object a run executes on.
                 newer_run = newer_run_owns(self._claims.get(job.id), live, record)
@@ -413,7 +414,8 @@ async def _merge_terminal_state_with_retry(
     The hold comes off once the merge returns, which it does only after a
     save under the lock or when the store leaves nothing to settle (a newer
     run, a removed job). A manual call freezes nothing: its one attempt writes
-    the call's own fields onto the synced copy.
+    the call's own fields onto the synced copy, and ``ran``'s refusal streak
+    when it is the lower.
     """
     terminal_record: CronJob | None = None
     if scheduled:
@@ -448,6 +450,7 @@ async def _merge_terminal_state_with_retry(
             dispatched=dispatched,
             retry_failed_save=scheduled,
             terminal_record=terminal_record,
+            ran=ran,
         )
     except TerminalSettlementPending as exc:
         failure = exc.reason or "terminal settlement remains pending"
@@ -485,6 +488,7 @@ def _merge_terminal_state_locked(
     dispatched: bool = False,
     retry_failed_save: bool = False,
     terminal_record: CronJob | None = None,
+    ran: CronJob | None = None,
 ) -> str | None:
     """Persist a job's terminal runtime state under the store lock.
 
@@ -505,8 +509,8 @@ def _merge_terminal_state_locked(
     since both callers release the claim first and a run accepted in that
     gap may already have merged its success. Skipping loses nothing: this
     writes only the three status fields (plus clearing a command/script
-    job's result, the failure count when ``count_failure`` and the park
-    when ``park_one_shot``). A scheduled caller sets ``retry_failed_save``
+    job's result, the failure count when ``count_failure``, a Crew API
+    schedule's refusal streak and the park when ``park_one_shot``). A scheduled caller sets ``retry_failed_save``
     so a failed or unreadable write leaves the record with the held-record
     owner, retried once per store tick, not in an await loop.
 
@@ -588,7 +592,12 @@ def _merge_terminal_state_locked(
             # the caller's provisional hold comes off as a reload derives it,
             # before the snapshot below, so a failed save does not put it back.
             target.enabled = not (target.user_paused or target.auto_paused)
-        counted = (target.enabled, target.auto_paused, target.consecutive_failures)
+        counted = (
+            target.enabled,
+            target.auto_paused,
+            target.consecutive_failures,
+            target.crew_api_refused,
+        )
         paused_before = target.user_paused
         target.run_generation = run_generation
         target.last_status = last_status
@@ -606,6 +615,8 @@ def _merge_terminal_state_locked(
                 if not pause_changed_since_start(target, terminal_record.auto_paused_at_start):
                     target.auto_paused = terminal_record.auto_paused
                     target.consecutive_failures = terminal_record.consecutive_failures
+                    # A Crew API schedule's refusal streak lands with the failure count.
+                    target.crew_api_refused = terminal_record.crew_api_refused
                     pause_at_stored_limit(target, terminal_record)
                 elif terminal_record.auto_paused_at_start is False:
                     # The run's own pause, decided at its start limit: the stored limit decides it.
@@ -620,6 +631,11 @@ def _merge_terminal_state_locked(
             # land is announced by the save below (its rising edge), so a
             # failed save's rollback (``counted``) announces nothing.
             target.record_failure()
+        if terminal_record is None and ran is not None and ran is not target:
+            # Nothing frozen, so after a reload a Crew API schedule's refusal streak is
+            # the lower one: the run's dispatch clears the run's, and a resume that lifts
+            # an auto-pause clears the copy's.
+            target.crew_api_refused = min(target.crew_api_refused, ran.crew_api_refused)
         if (target.command or target.script) and not result_produced:
             target.last_result = terminal_record.last_result if terminal_record is not None else ""
         # BACKGROUND writer: reached from the reaper timeout and user
@@ -639,7 +655,12 @@ def _merge_terminal_state_locked(
                 ) from exc
             # Keep scheduling as the disk says (like the loop-stall breaker):
             # a pause the store did not take must not stop the job in memory.
-            target.enabled, target.auto_paused, target.consecutive_failures = counted
+            (
+                target.enabled,
+                target.auto_paused,
+                target.consecutive_failures,
+                target.crew_api_refused,
+            ) = counted
             target.user_paused = paused_before
             if parking:
                 target.enabled = False  # the caller's provisional hold

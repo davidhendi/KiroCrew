@@ -368,6 +368,8 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     target.last_posted_at = run.last_posted_at
     if not keep_pause:
         target.consecutive_failures = run.consecutive_failures
+        # A Crew API schedule's refusal streak, which stands in for that count.
+        target.crew_api_refused = run.crew_api_refused
         target.last_failure_hash = run.last_failure_hash
         target.last_failure_at = run.last_failure_at
     # Same shape as the other runtime->disk copies on this call: a

@@ -1156,6 +1156,8 @@ class CronService:
                         # Reset the counter too, or the next failure would
                         # re-auto-pause at once (as record_success does).
                         job.consecutive_failures = 0
+                        # A Crew API schedule's refusal streak stands in for that count.
+                        job.crew_api_refused = 0
                         # And the dedup anchor, or the alert the pausing run sent
                         # would mute the first alert of the new streak.
                         job.last_failure_hash = ""

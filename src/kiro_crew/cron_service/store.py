@@ -416,6 +416,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         crew_api_response=_guard_str("crew_api_response"),
         crew_api_run_at=_guard_num("crew_api_run_at", 0.0),
         crew_api_status=_guard_str("crew_api_status"),
+        crew_api_refused=_guard_num("crew_api_refused", 0),
         silent=j.get("silent", False),
         header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
@@ -679,6 +680,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["crew_api_run_at"] = j.crew_api_run_at
     if j.crew_api_status:
         record["crew_api_status"] = j.crew_api_status
+    if j.crew_api_refused:
+        record["crew_api_refused"] = j.crew_api_refused
     if j.person_owner_key:
         record["person_owner_key"] = j.person_owner_key
     if j.released_app_origin:
@@ -731,7 +734,7 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
 #: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
-#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
+#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``crew_api_refused``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
@@ -757,6 +760,7 @@ _KNOWN_JOB_KEYS = frozenset(
             crew_api_response="-",
             crew_api_run_at=1.0,
             crew_api_status="-",
+            crew_api_refused=1,
             person_owner_key="-",
             released_app_origin="-",
             owner_member_id="-",

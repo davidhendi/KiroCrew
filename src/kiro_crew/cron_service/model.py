@@ -413,6 +413,12 @@ class CronJob:
     # ``crew_api_response`` and ``crew_api_run_at`` every time, so the three name one
     # run; ``last_status`` does not, as a stopped run hands back the previous one's.
     crew_api_status: str = ""
+    # How many runs in a row of this recurring Crew API schedule were refused before
+    # their turn for a reason a retry may not clear, 0 for none. Only its run path counts
+    # it (``crew_api_schedule_runs._count_unclearable``) and clears it (``_turn``, at
+    # dispatch); a resume that lifts the schedule's auto-pause clears it too, with the
+    # failure count.
+    crew_api_refused: int = 0
     silent: bool = False  # suppress auto-delivery; agent sends via send_message
     # The caption a result post in Slack or a chat channel starts with, used as
     # written in place of the default ``Cron: <name>`` line: ``None`` keeps that

@@ -105,7 +105,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_load": ("function", False, "b76bacb293b4", "store_sync"),
     "_loop_stall_breaker_verdict": ("function", False, "f21e39ec5ffb", "stall_breaker"),
     "_merge_job_result": ("function", False, "73b9f40c4e1a", "run_merge"),
-    "_merge_terminal_state_locked": ("function", False, "6fff88a9b9c7", "run_merge"),
+    "_merge_terminal_state_locked": ("function", False, "e5be74271236", "run_merge"),
     "_merge_terminal_state_with_retry": ("function", True, "a15ce612fc0c", "run_merge"),
     "_next_wake_secs": ("function", False, "c2eec8a41739", "wake_timer"),
     "_on_timer": ("function", True, "b60c5fea256e", "wake_timer"),
