@@ -636,6 +636,7 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
     # The same holds for an MCP elicitation still waiting on a person: the
     # engine keeps its tool call open until the ask is answered.
     await self.cancel_pending_elicitations()
+    await workflow_steer.stop_children(self)
     open_requests = list(self._permission_options)
     self._permission_options.clear()
     if not open_requests:

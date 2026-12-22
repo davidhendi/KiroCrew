@@ -520,9 +520,9 @@ async def next_frame(
     A response read while a call waits is returned after one more look and its results.
 
     *agent_turn_id* is the id a turn the agent started ends under; None in any other
-    turn. In a session that ran a Workflow such a turn's wait is always cut into slices,
-    and once a person's message waits and only agents work in it, or a Stop ended the
-    Workflow (``workflow_steer.may_end``), its end is returned as soon as nothing more
+    turn. In a session that ran a Workflow, or while a background Agent runs, such a turn's
+    wait is always cut into slices, and once a person's message waits and only agents work in it, or a Stop ended them
+    (``workflow_steer.may_end``), its end is returned as soon as nothing more
     arrives.
     """
     deadline = time.monotonic() + timeout
@@ -535,7 +535,11 @@ async def next_frame(
         watching = calls is not None and bool(calls.open) and _ran_workflow(reader)
         answer = None
         if calls is not None:
-            if agent_turn_id is not None and _ran_workflow(reader):
+            if agent_turn_id is not None and (
+                _ran_workflow(reader)
+                or calls.steer.stopping_children
+                or workflow_steer.running_children(reader)
+            ):
                 agent_turn = True
                 watching = watching or bool(calls.steer.unproven)
             due = calls.answer is None and time.monotonic() >= calls.next_poll
@@ -554,7 +558,11 @@ async def next_frame(
         wait = POLL_SECS if sliced else remaining
         if ending:
             wait = min(wait, workflow_steer.QUIET_SECS)
-        elif agent_turn and calls is not None and calls.steer.stopping:
+        elif (
+            agent_turn
+            and calls is not None
+            and (calls.steer.stopping or calls.steer.stopping_children)
+        ):
             sliced = sliced or wait > workflow_steer.STOP_POLL_SECS
             wait = min(wait, workflow_steer.STOP_POLL_SECS)
         started = time.monotonic()

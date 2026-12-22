@@ -2467,7 +2467,16 @@ just before the Stop, Claude gets that long to wake. With no report of the Workf
 cancel's grace window runs out and the Stop resets the session, as for any agent that does
 not answer. A cancel the shared runtime's watchdog sends on its own is no Stop here.
 
-Tests: `test/test_claude_workflow_steer.py`, `test/test_dashboard_workflow_steer.py`.
+**Background Agents** (the Agent tool's own) follow the same two rules in a turn Claude Code
+started. Their calls name the Agent call that made them, so they need no proof. While one
+runs, a person's refused message ends the turn and the Agents go on. Claude Code keeps such
+an Agent running when the session is cancelled, so a Stop also sends `session/cancel` for
+each Agent whose row is `working` (`stop_children`), and the turn ends as `cancelled` once
+each one reported its end. A Stop in a turn a prompt started leaves them running: that
+turn's prompt is answered, and each card has its own Stop.
+
+Tests: `test/test_claude_workflow_steer.py`, `test/test_dashboard_workflow_steer.py`,
+`test/test_claude_background_agent_stop.py`.
 
 ### Images Claude reads
 
@@ -2517,7 +2526,7 @@ writes no user row, its assistant rows carry `meta.origin = {"kind": "agent"}`, 
 records crew-log actor `agent`, and it ends through the normal end-of-turn path,
 so the unread badge and turn sound fire. A message sent while it runs queues
 behind it: the turn is responsive-protected, so a send never cancels it. When only a
-Workflow's agents work in it, the turn ends for the message (see *A message sent while a
+Workflow's agents or background Agents work in it, the turn ends for the message (see *A message sent while a
 Workflow's agents work*). It is
 spawned under `independent_turn`, so Shared Crew admits it on its own rather than
 as the finished turn's work. A Stop pressed while it is still being prepared finds
