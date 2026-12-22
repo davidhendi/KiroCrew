@@ -1311,15 +1311,19 @@ _OWNER_APPROVED_FAMILIES = (
 )
 
 
-def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[str]:
+def _card_approved_agent_tools(
+    name: str, declared: Any, consent: Any, *, revoked: Any = protected_app_state.NOT_READ
+) -> list[str]:
     """The declared ``agentTools`` entries an install card's *consent* approves.
 
     Only entries the card listed and the manifest declares, and never a tool the
     owner turned off on the app's page (``read_revoked_agent_tools``): that tool
-    waits for the owner's turn-on. A revoked list that cannot be read approves none.
+    waits for the owner's turn-on. A revoked list that cannot be read approves none;
+    an on-loop caller passes the one it read off-loop (``_widening_entries``).
     """
     shown = {e for e in consent if isinstance(e, str)}
-    revoked = protected_app_state.revoked_agent_tools_or_none(name)
+    if revoked is protected_app_state.NOT_READ:
+        revoked = protected_app_state.revoked_agent_tools_or_none(name)
     if revoked is None:
         return []
     return [
@@ -1397,16 +1401,28 @@ def _widening_entries(
     permissions: Any,
     *,
     third_party: bool | None = None,
+    revoked: Any = protected_app_state.NOT_READ,
 ) -> dict[str, list[str]]:
     """The held-back entries that make an update or re-registration widen *name*'s grants.
 
     ``agentTools`` counts only for a third-party app, and only the tools its page
     offers to approve: a first-party or adopted app's tools need no grant, and a
-    tool the owner turned off is an off switch there, not a new permission. An
+    tool the owner turned off is an off switch there, not a new permission, as is what
+    they took back from the app's own Bots (``without_taken_back``). An
     unreadable revoked list offers none (``agent_tools_grant_row``). On-loop callers
-    pass provenance computed off-loop; ``None`` computes it here when tools are held.
+    pass provenance and the *revoked* list (``revoked_agent_tools_or_none``) read
+    off-loop; without them each is read here, once, when an entry needs it.
     """
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
     held = _held_back_entries(approved, permissions)
+    crew_api = held.get(crew_api_grant.GRANT_FAMILY, [])
+    own_bots = crew_api_grant.names_own_bots(crew_api)
+    if revoked is protected_app_state.NOT_READ and (own_bots or held.get("agentTools")):
+        revoked = protected_app_state.revoked_agent_tools_or_none(name)
+    if own_bots:
+        held[crew_api_grant.GRANT_FAMILY] = crew_api_grant.without_taken_back(crew_api, revoked)
     if not held.get("agentTools"):
         return held
     if third_party is None:
@@ -1417,7 +1433,6 @@ def _widening_entries(
     if not third_party:
         held.pop("agentTools", None)
     else:
-        revoked = protected_app_state.revoked_agent_tools_or_none(name)
         held["agentTools"] = (
             []
             if revoked is None

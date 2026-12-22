@@ -1570,6 +1570,10 @@ async def install_from_registry(
             activation_permitted = await asyncio.to_thread(_app_activation_denied, name) is None
             # Agent-tool provenance scans shipped apps and installed records too.
             third_party = await asyncio.to_thread(app_agent_tools.is_third_party, name)
+            # Imported here so the ``registry`` facade does not serve it as its own name.
+            from kiro_crew.apps.protected_app_state import revoked_agent_tools_or_none
+
+            revoked = await asyncio.to_thread(revoked_agent_tools_or_none, name)
             reg_result = register_external_app(
                 name=name,
                 version=version,
@@ -1582,6 +1586,7 @@ async def install_from_registry(
                 version_checked=True,
                 activation_permitted=activation_permitted,
                 third_party=third_party,
+                revoked=revoked,
                 agent_tools_consent=agent_tools_consent,
             )
             if not reg_result.ok:

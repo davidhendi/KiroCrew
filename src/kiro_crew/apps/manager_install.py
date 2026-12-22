@@ -836,6 +836,10 @@ def update_app(
     )
     grant_widening = _widening_entries(name, approved_grants, grant_source(manifest))
     widened_grants = any(grant_widening.values())
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps.crew_api_grant import asked_by_manifest  # noqa: PLC0415
+
+    version_asks = asked_by_manifest(grant_widening)
     # Same discriminator as ``manager_builtins._builtin_owns_install`` (a later
     # owner, so not importable here): only ``register_builtin_apps`` writes it.
     builtin_owned = existing.source == "builtin" or existing.origin == "builtin"
@@ -907,7 +911,7 @@ def update_app(
         # the owner has not approved, ``ui.frameSources`` and ``contributes`` points
         # included) or turned off (session control it newly reaches) waits for the
         # owner too, named by family, so the field list above is not the only gate.
-        widened += [f for f, entries in grant_widening.items() if entries and f not in widened]
+        widened += [f for f in version_asks if f not in widened]
         if widened_session_approval and "sessionApproval" not in widened:
             widened.append("sessionApproval")
         if widened:
@@ -1230,6 +1234,17 @@ def update_app(
                 " -- review it on the app page and enable again" + startup_notice
             ),
             notice="session_approval_reconsent",
+        )
+    if widened_grants and not version_asks:
+        # The page's banner says the same (``grants_reconsent_notice_own_bots``).
+        return AppResult(
+            ok=True,
+            name=name,
+            message=(
+                f"updated {name} v{old_version} -> v{manifest.version}; "
+                "it needs your OK for a new permission, which stays off until you "
+                "approve it on the app page" + startup_notice
+            ),
         )
     if widened_grants:
         sel().log_api_access(

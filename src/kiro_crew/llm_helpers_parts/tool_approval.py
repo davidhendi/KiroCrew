@@ -729,6 +729,7 @@ async def _resolve_permission(
     also_agent: str = "",
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    turn_approval_answered: Callable[[bool], None] | None = None,
     deny_waivers: frozenset[str] = frozenset(),
     trust_reads: Callable[[], bool] | None = None,
 ) -> bool:
@@ -756,7 +757,8 @@ async def _resolve_permission(
     floor and the approval (an unattended task's grant can end while the gate judges the
     call). It is read right before the approval is sent and, on a provider whose type
     takes ``withdraw_if``, again by the transport under its write lock; a ``(reason, mechanism)`` it returns refuses the call as the floor does. It is
-    cheap and never raises.
+    cheap and never raises. *turn_approval_answered*, when given, is called with
+    whether that approval was sent, once the transport answered it; it never raises.
 
     *also_agent*, when given, is a second name the hook gate judges the call under,
     beside *agent*, and the stricter verdict holds: a deny under either name denies,
@@ -911,6 +913,8 @@ async def _resolve_permission(
                 guard["deny_waivers"] = _waived
             try:
                 approval_sent = await provider.approve_tool(event.request_id, **guard)
+                if turn_approval_answered is not None:
+                    turn_approval_answered(approval_sent is not False)
                 if approval_sent is not False:
                     _log("auto_approved", **approved)
                 else:

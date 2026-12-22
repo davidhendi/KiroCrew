@@ -58,11 +58,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.manager_activation import (  # noqa: F401
         _app_activation_denied,
         _owner_enable_unrecorded,
+        _revoke_approved,
         _session_approval_consent_unrecorded_on_disk,
         disable_app,
         enable_app,
         mark_session_approval_consent_pending,
         revoke_agent_tools,
+        revoke_own_bots_unattended,
         session_approval_consent_candidates,
     )
     from kiro_crew.apps.manager_adopt import (  # noqa: F401

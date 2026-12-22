@@ -63,6 +63,7 @@ import math
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Final
 
 from kiro_crew import member_records
 from kiro_crew.apps.execution import APP_NAME_RE
@@ -375,7 +376,8 @@ def _revoked_tools_lock(app_name: str) -> contextlib.AbstractContextManager[None
 
 
 def read_revoked_agent_tools(app_name: str) -> frozenset[str]:
-    """The ``agentTools`` tool names the owner turned off on the app's page.
+    """The ``agentTools`` tool names the owner turned off on the app's page, and
+    ``crew_api_grant.OWN_BOTS_TAKEN_BACK`` while they took that back from its Bots.
 
     Kept by name, beside the approved set, so a revoked tool stays off when an update
     changes its entry, until the owner turns it on. Raises ``OSError``/``ValueError``
@@ -389,6 +391,11 @@ def read_revoked_agent_tools(app_name: str) -> frozenset[str]:
     if not isinstance(names, list):
         raise ValueError("an app's revoked agent tools record is not a list")
     return frozenset(n for n in names if isinstance(n, str) and n)
+
+
+#: What a caller passes for an app's revoked list it did not read itself. Not None,
+#: which says the list could not be read.
+NOT_READ: Final = object()
 
 
 def revoked_agent_tools_or_none(app_name: str) -> frozenset[str] | None:

@@ -84,6 +84,7 @@ def register_external_app(
     version_checked: bool = False,
     activation_permitted: bool | None = None,
     third_party: bool | None = None,
+    revoked: Any = protected_app_state.NOT_READ,
     agent_tools_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
@@ -94,7 +95,9 @@ def register_external_app(
     off-loop answer to the ``apps`` activation check (``_app_activation_denied``) that
     a carried-over record's owner-enable marker waits on; ``None`` asks it here.
     ``third_party`` is the caller's off-loop provenance check for agent-tool widening;
-    ``None`` computes it here when tools are held back.
+    ``None`` computes it here when tools are held back. ``revoked`` is the caller's
+    off-loop read of what the owner turned off (``revoked_agent_tools_or_none``), under
+    the app's lifecycle lock; left out, it is read here.
 
     Self-managed apps (``resources="app"``) handle their own agent/skill/MCP
     registration.  Kiro Crew only tracks metadata so the dashboard can display them.
@@ -359,11 +362,16 @@ def register_external_app(
     else:
         approved_grants = _consented_grant_entries(new_permissions)
         approved_grants["agentTools"] = _card_approved_agent_tools(
-            name, new_permissions, agent_tools_consent
+            name, new_permissions, agent_tools_consent, revoked=revoked
         )
-    widened_grants = bool(manifest_data) and any(
-        _widening_entries(name, approved_grants, new_permissions, third_party=third_party).values()
+    grant_widening = (
+        _widening_entries(
+            name, approved_grants, new_permissions, third_party=third_party, revoked=revoked
+        )
+        if manifest_data
+        else {}
     )
+    widened_grants = any(grant_widening.values())
 
     if existing:
         # Build replacement metadata without mutating the persisted snapshot;
@@ -601,7 +609,10 @@ def register_external_app(
             secret=secret,
             notice="session_approval_reconsent",
         )
-    if widened_grants:
+    # Deferred, as above: a first registration does not reach that import.
+    from kiro_crew.apps.crew_api_grant import asked_by_manifest  # noqa: PLC0415
+
+    if asked_by_manifest(grant_widening):
         sel().log_api_access(
             caller="app_register",
             operation="grants_widened",
