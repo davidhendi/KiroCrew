@@ -71,7 +71,7 @@ export interface LaneExtras {
    *  parent blocked waiting on its queued children is Working through its own
    *  `running` turn, and one whose turn has ended is not. */
   detailedSubagentsRunning?: boolean
-  /** A session this one opened is mid-turn: its crew is working. */
+  /** A session this one opened is working (`hasRunningWork`): its crew is working. */
   crewBusy?: boolean
   /** Its ledger has open work still moving (`lib/crewWork.ts`). Nothing runs, but
    *  its own `[OPTIONS:]` line is then a courtesy, not a pause on the person. */
@@ -167,13 +167,18 @@ export function inferLane(slot: LaneSlotFields, extras: LaneExtras = {}): Sessio
   // true of every finished turn and would swallow the whole idle lane: only an
   // explicit unanswered question, or an options card once its turn has ended,
   // outranks live work.
+  if (slot.needs_input) return 'waiting'
+  // The ledger's ask blocks no turn, unlike a question card: while the conductor's
+  // own turn runs it is working. A turn still waiting in fair admission has not
+  // started, so the ask keeps the conductor in Waiting until it does.
+  if (extras.crewPerson && turnRunning(slot)) return 'working'
   // An options line is read only while the session's own turn is not running,
   // as the sidebar row and the Command Center read it: nothing is parked on it
   // while a turn runs, whatever started that turn, and once the turn ends the
   // newest reply decides again.
   // A conductor ends most replies with a courtesy `[OPTIONS:]` line; while its
   // crew still moves, that line is not a pause on the person (the row's rule).
-  if (slot.needs_input || extras.crewPerson
+  if (extras.crewPerson
     || (extras.crewStalled && !extras.crewBusy && !hasLiveSessionWork(slot, extras))
     || (slot.has_options && !slot.running && !extras.crewBusy && !extras.crewOpenWork)) return 'waiting'
   if (hasLiveSessionWork(slot, extras) || extras.crewBusy) return 'working'

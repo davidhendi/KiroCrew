@@ -224,6 +224,21 @@ history-cache owners are listed in
 sub-agent and MCP App state in [side](side.md), [subagent](subagent.md) and
 [mcp-apps](mcp-apps.md).
 
+**A conductor's board lane.** `inferLane` (`website/src/pages/chat/sessionLane.ts`)
+files each session in the first lane that matches. For a session that opened others
+(`created_by` / `crew_root`), after any owed tool approval:
+
+- An unanswered question card (`needs_input`) is Waiting on you, even mid-turn.
+- A ledger item that names the person is Working while the conductor's own turn
+  runs, and Waiting on you otherwise. A turn still held in fair admission
+  (`admission_queued`) has not started, so it stays in Waiting on you.
+- Its crew is busy while a session it opened passes `hasRunningWork`: a started turn,
+  running sub-agents or ready queued messages. With nothing owed to the person, a busy
+  crew files the conductor under Working. `crewLaneSets` (the board) and
+  `openedSessionRunning` (the sidebar row) both read this rule.
+
+Pinned by `website/src/test/sessionLane.test.ts` and `crewLaneSets.test.ts`.
+
 ## Return-triggered warm task brief
 
 The owner-only `slot_focused` WebSocket frame also drives the warm task brief.

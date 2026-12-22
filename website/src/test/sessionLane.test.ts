@@ -92,6 +92,14 @@ describe('inferLane precedence', () => {
     expect(inferLane({}, { crewPerson: true, crewBusy: true })).toBe('waiting')
   })
 
+  it('files a conductor whose own turn runs under working despite a ledger ask, but not despite a question card', () => {
+    expect(inferLane({ running: true }, { crewPerson: true })).toBe('working')
+    // A turn held in fair admission has not started: the ask still waits on the person.
+    expect(inferLane({ running: true, admission_queued: true }, { crewPerson: true })).toBe('waiting')
+    expect(inferLane({ running: true, has_options: true }, { crewPerson: true })).toBe('working')
+    expect(inferLane({ running: true, needs_input: true }, { crewPerson: true })).toBe('waiting')
+  })
+
   it('treats an interrupted turn as waiting, not idle', () => {
     // The session sits dead until the user resumes it; idle would imply nothing
     // is owed.
