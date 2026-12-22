@@ -719,6 +719,7 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             parsed = parse_request({"model": job.agent_id, "input": job.message})
         except Refusal as refusal:
             job.run_never_started = False
+            remove_if_ended(state, job)
             # Changed elsewhere into a message no turn takes: the id still reads why.
             unparsed = ParsedRequest(model=job.agent_id, prompt="")
             kept = await _keep_refused(
@@ -779,10 +780,18 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
         denied_late = never_started = False
         refusal_message: str | None = None
         try:
-            final, kept, never_started = await _admitted(
-                job,
-                lambda: _turn(state, runs, job, answering, parsed, items, grant, caller, cron_svc),
-            )
+            try:
+                final, kept, never_started = await _admitted(
+                    job,
+                    lambda: _turn(
+                        state, runs, job, answering, parsed, items, grant, caller, cron_svc
+                    ),
+                )
+            except BaseException:
+                # Every stop before the turn answers leaves here, before any save a
+                # deadline could cut: an ended grant's schedule still goes.
+                remove_if_ended(state, job)
+                raise
         except _Skip:
             # Its Bot was paused while the run waited for admission: the fire-time skip.
             from kiro_crew import bot_pause
@@ -939,5 +948,31 @@ def _remove_after_run(state: Any, runs: ScheduleRuns, job_id: str) -> None:
             logger.warning("Crew API schedule %s not removed: %s", job_id, type(exc).__name__)
 
     task = asyncio.get_running_loop().create_task(remove())
+    runs._tasks.add(task)
+    task.add_done_callback(runs._tasks.discard)
+
+
+def remove_if_ended(state: Any, job: Any) -> None:
+    """Remove *job* once its run ends when its grant has ended (:class:`_Ended`), as its
+    grant judgement in :func:`fire` does, after any other stop: the gates and the host
+    sign-in hold in ``cron_fire``, a message no turn takes, and anything that stops the
+    run after that judgement before its turn answers (a Bot paused in the admission wait,
+    a refusal, a deadline). A stopped one-shot would park or retry instead. The grant is
+    read in a task of its own, which the run's deadline cannot cancel. Loop only."""
+    runs = runs_of(state)
+    grant_id = grant_of_tag(job.created_by)
+    if runs is None or grant_id is None:
+        return
+    model, job_id = job.agent_id, job.id
+
+    async def judge() -> None:
+        try:
+            await asyncio.to_thread(_judge_grant, grant_id, model)
+        except _Ended:
+            _remove_after_run(state, runs, job_id)
+        except Exception:  # noqa: BLE001 - _Skip, _Denied and an unreadable record alike
+            return
+
+    task = asyncio.get_running_loop().create_task(judge())
     runs._tasks.add(task)
     task.add_done_callback(runs._tasks.discard)

@@ -196,6 +196,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 job, tool_name="cron_message_dispatch", tool_kind="cron_message"
             )
             if gate_starved:
+                crew_api_schedule_runs.remove_if_ended(self.dashboard_state, job)
                 return None
             if gate_reason:
                 # No response: fire() never took a manual run's promised id, and the
@@ -216,9 +217,17 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                         "SEL logging failed in Crew API schedule fire-time deny path",
                         exc_info=True,
                     )
+                crew_api_schedule_runs.remove_if_ended(self.dashboard_state, job)
                 await self._alert_cron_failure(job, gate_reason, denied=True)
                 return None
-            if await _awaits_host_sign_in(job):
+            try:
+                held = await _awaits_host_sign_in(job)
+            except asyncio.CancelledError:
+                # A deadline can land in the hold's notice, after the run was held.
+                crew_api_schedule_runs.remove_if_ended(self.dashboard_state, job)
+                raise
+            if held:
+                crew_api_schedule_runs.remove_if_ended(self.dashboard_state, job)
                 return None
             from kiro_crew import bot_pause
 
@@ -226,6 +235,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 job.fire_time_denied = True
                 job.run_skipped = True
                 job.set_run_result(bot_pause.PAUSED_SKIP)
+                crew_api_schedule_runs.remove_if_ended(self.dashboard_state, job)
                 return bot_pause.PAUSED_SKIP
             ran = await crew_api_schedule_runs.fire(self.dashboard_state, job, self.cron_svc)
             if ran is None and job.failure_recorded:
