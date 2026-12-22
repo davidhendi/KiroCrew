@@ -15,6 +15,7 @@ import type { MentionKeyMods } from './props'
 import type { ComposerEscapeKey } from './optimizeEscape'
 import { applyTextareaListBreak, isAndroid, writeTextareaEdit } from './listContinuation'
 import { listIndentEdit } from '../composerListIndent'
+import { handleTextareaLineEdgeKey } from '../lineEdgeKey'
 
 /* The composer's keyboard and focus: autofocus on a session switch, the
    global `/` shortcut, the textarea's keydown (raw paste, undo, token keys,
@@ -189,6 +190,9 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     // Enter/history, so edits on or around a token never reach the default
     // textarea handling.
     if (handleTokenKey(e)) return
+    // macOS Home / End, after the token handler: it schedules the snap that
+    // moves a caret this lands inside a token out to the token's edge.
+    if (handleTextareaLineEdgeKey(e)) return
     // Atomic file-mention handling: Backspace/Delete on or next to a staged
     // `@mention` removes the whole mention as one unit, so an edit never
     // leaves a half-reference whose chip then silently unstages (#14675). Runs
