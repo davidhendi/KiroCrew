@@ -591,7 +591,8 @@ def _reset_degraded_config_observations():
     ``test_deploy_handlers_coverage.py`` under random orderings).
 
     ``reset_degraded_observations`` documents tests as its only legitimate
-    caller; this fixture is that caller.
+    caller; this fixture is that caller. It also clears ``resolution._LOGGED_NOT_UTF8``,
+    the config files already logged as not UTF-8.
     """
     from kiro_crew.config.loader import reset_degraded_observations
 

@@ -891,6 +891,71 @@ def reset_degraded_observations() -> None:
     which is the same ceremony every other boot-time config decision requires.
     """
     _OBSERVED_DEGRADED_SECTIONS.clear()
+    _LOGGED_NOT_UTF8.clear()
+
+
+#: What every report of a config file that does not decode says. The gateway's
+#: terminal is told by its start report, so :func:`not_in_start_report` looks for this.
+NOT_UTF8_AT = "is not UTF-8 text at line"
+
+#: The reports :func:`log_unread_config` has logged in this process. Tests clear it
+#: through :func:`reset_degraded_observations`, around each test.
+_LOGGED_NOT_UTF8: set[str] = set()
+
+
+class ConfigNotUtf8Error(UnicodeDecodeError):
+    """A config file that does not decode, named by its path, line and column.
+
+    Still a ``UnicodeDecodeError``, so every reader's fallback catches it; only its
+    text differs. The text quotes nothing from the file: the line can hold a credential.
+    Lines and columns count as the JSON parser counts them for a file that does decode.
+    """
+
+    def __init__(self, path: Path, error: UnicodeDecodeError) -> None:
+        super().__init__(error.encoding, error.object, error.start, error.end, error.reason)
+        before = error.object[: error.start].decode("utf-8", "replace").removeprefix("\ufeff")
+        lines = before.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self.path = path
+        self.line = len(lines)
+        self.column = len(lines[-1]) + 1
+        self.fix = (
+            "open the file in a text editor, check the character there "
+            "and choose UTF-8 as the encoding"
+        )
+
+    def summary(self) -> str:
+        return f"{self.path} {NOT_UTF8_AT} {self.line}, column {self.column}."
+
+    def __str__(self) -> str:
+        return f"{self.summary()} To fix it: {self.fix}, then save it."
+
+
+def log_unread_config(log: logging.Logger, message: str, error: Exception) -> None:
+    """Log *message* and *error*, the reason a config file could not be read.
+
+    A file that is not UTF-8 is logged once in a process for each place it stops
+    decoding: every load reads it again, and a gateway loads hundreds of times.
+    """
+    if isinstance(error, ConfigNotUtf8Error):
+        if str(error) in _LOGGED_NOT_UTF8:
+            return
+        _LOGGED_NOT_UTF8.add(str(error))
+        overlay = error.path.name == "config.local.json"
+        used = "config.json alone" if overlay else "default settings"
+        log.warning("Failed to load config: %s Until then Kiro Crew runs on %s.", error, used)
+        return
+    log.warning("%s: %s", message, error)
+
+
+def not_in_start_report(record: logging.LogRecord) -> bool:
+    """Console filter of a gateway process: False for a record about a non-UTF-8 config file.
+
+    The gateway prints one report of that file (``notifications.config_syntax_note``).
+    Several boot steps fail on the same file, each with its own record or traceback;
+    ``gateway.log`` carries those.
+    """
+    raised = record.exc_text or (str(record.exc_info[1]) if record.exc_info else "")
+    return NOT_UTF8_AT not in record.getMessage() and NOT_UTF8_AT not in raised
 
 
 def _mark_file_degraded(path: Path) -> None:

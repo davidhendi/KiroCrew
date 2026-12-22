@@ -63,6 +63,11 @@ def report_to_terminal(errors: list[ConfigSyntaxError]) -> None:
 def _title(errors: list[ConfigSyntaxError]) -> str:
     names = " and ".join(err.path.name for err in errors)
     has, is_ = ("has", "is") if len(errors) == 1 else ("have", "are")
+    not_utf8 = [err.not_utf8 is not None for err in errors]
+    if all(not_utf8):
+        return f"{names} {is_} not UTF-8 text and {is_} ignored"
+    if any(not_utf8):
+        return f"{names} cannot be read and {is_} ignored"
     return f"{names} {has} a syntax error and {is_} ignored"
 
 

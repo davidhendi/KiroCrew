@@ -1637,6 +1637,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.config.resolution import _LOGGED_NOT_UTF8, not_in_start_report  # noqa: F401
     from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
     from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.knowledge import store as knowledge_store  # noqa: F401

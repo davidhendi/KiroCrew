@@ -37,6 +37,7 @@ from kiro_crew.cli_log_files import (
 )
 from kiro_crew.config import KiroCrewConfig, config_dir
 from kiro_crew.config.migration import GATEWAY_LOG_ONLY
+from kiro_crew.config.resolution import _LOGGED_NOT_UTF8, not_in_start_report
 from kiro_crew.log_redaction import install_log_redaction
 
 
@@ -795,11 +796,13 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
                     handler.setLevel(logging.WARNING)
-        if command != "gateway" and verbose == 0:
+        if verbose == 0:
             # Before the config load below, which is where the notice is said.
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
-                    handler.addFilter(_not_a_terminal_notice)
+                    handler.addFilter(
+                        not_in_start_report if command == "gateway" else _not_a_terminal_notice
+                    )
     # Kiro Crew loggers: --verbose CLI flag takes precedence, otherwise
     # fall back to the persistent log_level from config.
     if verbose == 0:
@@ -915,6 +918,9 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
             _move_console_echo_off_loop()
     else:
         target_logger.addHandler(fh)
+    if command == "gateway":
+        # The load above ran before gateway.log was attached: the next one logs it there.
+        _LOGGED_NOT_UTF8.clear()
 
     # The chat terminal is the conversation, and doctor's and cloud's are their
     # reports: without -v each shows our errors only. After the file handler, so a
