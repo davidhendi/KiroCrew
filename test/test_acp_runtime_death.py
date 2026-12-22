@@ -278,6 +278,221 @@ async def test_deliberate_kill_logs_info_and_still_fails_pending_futures(caplog,
 
 
 @pytest.mark.asyncio
+async def test_a_kill_keeps_the_roots_mcp_log(tmp_path, monkeypatch):
+    """A recycle's kill keeps the root's ``mcp.log`` for after the engine deletes its folder."""
+    from kiro_crew.config.paths import config_dir
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    rt, _, proc = _make_runtime()
+    _neuter_kill_side_effects(monkeypatch, proc)
+    log = tmp_path / "kiro-home" / "logs" / f"20261219T000000000-{proc.pid}" / "mcp.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("marker K\n", encoding="utf-8")
+
+    await rt.kill(expected=True)
+
+    kept = config_dir() / "logs" / "exited-runtimes" / log.parent.name / "mcp.log"
+    assert kept.is_file() and kept.read_text(encoding="utf-8") == "marker K\n"
+
+
+@pytest.mark.asyncio
+async def test_a_kill_keeps_the_mcp_log_of_a_recorded_descendant(tmp_path, monkeypatch):
+    """Under the Linux sandbox launcher the folder is named for the engine, a recorded
+    descendant that the kill's own teardown drops from the record."""
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.testing.ids import unallocatable_pids
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    rt, _, proc = _make_runtime()
+    _neuter_kill_side_effects(monkeypatch, proc)
+    (child,) = unallocatable_pids(1)
+    rt._child_pids = {child: ("start-id", "kiro-cli")}
+
+    async def _teardown(**_kw):
+        # What `_kill_inner` does to the record and the handle; no signal is sent.
+        rt._child_pids = {}
+        rt._process = None
+
+    monkeypatch.setattr(rt, "_kill_inner", _teardown)
+    log = tmp_path / "kiro-home" / "logs" / f"20261219T000000000-{child}" / "mcp.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("marker D\n", encoding="utf-8")
+
+    await rt.kill(expected=True)
+
+    kept = config_dir() / "logs" / "exited-runtimes" / log.parent.name / "mcp.log"
+    assert kept.is_file() and kept.read_text(encoding="utf-8") == "marker D\n"
+
+
+@pytest.mark.asyncio
+async def test_a_kill_keeps_the_mcp_log_of_a_descendant_the_awaited_pass_records(
+    tmp_path, monkeypatch
+):
+    """The engine recorded only by the descendant pass the kill waits for is kept too."""
+    from kiro_crew.acp import runtime_process_tree
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.testing.ids import unallocatable_pids
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    rt, _, proc = _make_runtime()
+    _neuter_kill_side_effects(monkeypatch, proc)
+    (engine,) = unallocatable_pids(1)
+    written = runtime_process_tree.TreePass("written", record={engine: ("start-id", "kiro-cli")})
+    monkeypatch.setattr(runtime_process_tree, "guarded_tree_pass", AsyncMock(return_value=written))
+
+    async def _pass_settles(*_a, **_kw):
+        # The background pass finishes inside the kill's bounded wait.
+        await rt._snapshot_descendants()
+        return True
+
+    monkeypatch.setattr(rt, "wait_tree_recorded", _pass_settles)
+    log = tmp_path / "kiro-home" / "logs" / f"20261219T000000000-{engine}" / "mcp.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("marker W\n", encoding="utf-8")
+
+    await rt.kill(expected=True)
+
+    kept = config_dir() / "logs" / "exited-runtimes" / log.parent.name / "mcp.log"
+    assert kept.is_file() and kept.read_text(encoding="utf-8") == "marker W\n"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_starts_teardown_keeps_the_mcp_log_of_its_escapees(tmp_path, monkeypatch):
+    """A failed start hands its recorded tree to the escapee reap, not to the kill, and the
+    kill still keeps the engine below the sandbox launcher, held by that record's pass."""
+    from kiro_crew.acp import runtime_process_tree
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.testing.ids import unallocatable_pids
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    rt, _, proc = _make_runtime()
+    _neuter_kill_side_effects(monkeypatch, proc)
+    (engine,) = unallocatable_pids(1)
+    written = runtime_process_tree.TreePass("written", record={engine: ("start-id", "node")})
+    monkeypatch.setattr(runtime_process_tree, "guarded_tree_pass", AsyncMock(return_value=written))
+    monkeypatch.setattr(rt, "settle_stderr", AsyncMock())
+    # No signal reaches the engine: the escapee reap is a stand-in.
+    monkeypatch.setattr(rt, "_kill_failed_start_escapees", AsyncMock())
+    log = tmp_path / "kiro-home" / "logs" / f"20261219T000000000-{engine}" / "mcp.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("marker F\n", encoding="utf-8")
+
+    await rt._failed_start_cleanup()
+
+    kept = config_dir() / "logs" / "exited-runtimes" / log.parent.name / "mcp.log"
+    assert kept.is_file() and kept.read_text(encoding="utf-8") == "marker F\n"
+
+
+@pytest.mark.asyncio
+async def test_an_exit_keeps_the_mcp_log_a_start_pruned_before_the_copy(tmp_path, monkeypatch):
+    """Another start deletes the exited runtime's folder before the copy: the log the
+    descendant pass held open is still kept, and the tool reads it."""
+    import shutil
+
+    import kiro_crew.acp.runtime as rt_mod
+    from kiro_crew import diagnostics
+    from kiro_crew.acp import runtime_process_tree
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.testing.ids import unallocatable_pids
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    # The host's own kiro-log folders never feed the case.
+    monkeypatch.setattr(diagnostics, "_kiro_log_dirs", lambda: [])
+    rt, _, proc = _make_runtime()
+    (engine,) = unallocatable_pids(1)
+    written = runtime_process_tree.TreePass("written", record={engine: ("start-id", "node")})
+    monkeypatch.setattr(runtime_process_tree, "guarded_tree_pass", AsyncMock(return_value=written))
+    log = tmp_path / "kiro-home" / "logs" / f"20261219T000000000-{engine}" / "mcp.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("marker P\n", encoding="utf-8")
+    await rt._snapshot_descendants()
+
+    shutil.rmtree(log.parent)
+    # The tree drain and the registry untrack after the copy stay off the host.
+    monkeypatch.setattr(rt_mod.platform_compat, "terminate_windows_asyncio_tree", AsyncMock())
+    monkeypatch.setattr(rt_mod.platform_compat, "pid_exists", lambda p: True)
+    proc.returncode = 0
+    proc.wait = AsyncMock(return_value=0)
+    await rt._retire_tracking_after_exit()
+
+    kept = config_dir() / "logs" / "exited-runtimes" / log.parent.name / "mcp.log"
+    assert kept.is_file() and kept.read_text(encoding="utf-8") == "marker P\n"
+    assert f"=== {log.parent.name}/mcp.log" in diagnostics.read_kiro_cli_logs()
+
+
+@pytest.mark.asyncio
+async def test_a_written_pass_publishes_its_record_before_it_holds_the_logs(monkeypatch):
+    """A kill that cancels a pass in the hold's file work still sees every descendant the
+    pass wrote: the record is published before the hold awaits."""
+    from kiro_crew import diagnostics_kiro_home_logs
+    from kiro_crew.acp import runtime_process_tree
+    from kiro_crew.testing.ids import unallocatable_pids
+
+    rt, _, _ = _make_runtime()
+    gone, engine = unallocatable_pids(2)
+    # A descendant the pass drops as gone still has its log held, with the new one's.
+    rt._child_pids = {gone: ("start-gone", "node")}
+    record = {engine: ("start-id", "node")}
+    written = runtime_process_tree.TreePass("written", record=record)
+    monkeypatch.setattr(runtime_process_tree, "guarded_tree_pass", AsyncMock(return_value=written))
+    seen: list[tuple[dict, set]] = []
+
+    async def hold(held, pids, spawned_at):
+        seen.append((dict(rt._child_pids), set(pids)))
+
+    monkeypatch.setattr(diagnostics_kiro_home_logs, "hold_off_loop", hold, raising=False)
+    await rt._snapshot_descendants()
+
+    assert seen == [(record, {rt._pid, gone, engine})]
+
+
+@pytest.mark.asyncio
+async def test_a_descendant_pass_holds_the_newest_log_of_each_process_and_a_refused_one_none(
+    tmp_path, monkeypatch
+):
+    """A refused pass holds nothing; a written one holds only the newest folder of a
+    process, and a later pass adds none for a process already held."""
+    import os
+
+    from kiro_crew.acp import runtime_process_tree
+    from kiro_crew.testing.ids import unallocatable_pids
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    rt, _, _ = _make_runtime()
+    (engine,) = unallocatable_pids(1)
+
+    def folder(stamp: str, mtime: float) -> str:
+        log = tmp_path / "kiro-home" / "logs" / f"{stamp}-{engine}" / "mcp.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("x\n", encoding="utf-8")
+        os.utime(log, (mtime, mtime))
+        return log.parent.name
+
+    folder("20261219T000000000", 1_797_000_000.0)
+    newer = folder("20261219T000001000", 1_797_000_001.0)
+    tree_pass = AsyncMock(return_value=runtime_process_tree.TreePass("refused"))
+    monkeypatch.setattr(runtime_process_tree, "guarded_tree_pass", tree_pass)
+    # Recorded already, so only the refusal keeps the first pass from holding its log.
+    rt._child_pids = {engine: ("start-id", "node")}
+    try:
+        await rt._snapshot_descendants()
+        assert getattr(rt, "_held_logs", None) == {}
+
+        tree_pass.return_value = runtime_process_tree.TreePass(
+            "written", record={engine: ("start-id", "node")}
+        )
+        await rt._snapshot_descendants()
+        assert list(rt._held_logs) == [newer]
+
+        folder("20261219T000002000", 1_797_000_002.0)
+        await rt._snapshot_descendants()
+        assert list(rt._held_logs) == [newer]
+    finally:
+        for held in getattr(rt, "_held_logs", {}).values():
+            held.close()
+
+
+@pytest.mark.asyncio
 async def test_kill_default_is_unexpected_and_warns(caplog, monkeypatch):
     """A bare kill() keeps the WARNING: the default is fail-safe so every
     cleanup kill on a failure path — initialize()'s failed-spawn cleanup, a
@@ -610,6 +825,61 @@ async def test_a_slow_windows_drain_is_one_warning_and_keeps_the_process(caplog,
     assert not [
         r for r in caplog.records if r.name == "kiro_crew.acp.runtime" and r.exc_info
     ], "a slow drain still logged a traceback"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root_reaped", [False, True])
+async def test_a_kill_keeps_the_roots_mcp_log_once_the_root_has_exited(
+    tmp_path, monkeypatch, root_reaped
+):
+    """A kill whose Windows drain stays pending copies the root's ``mcp.log`` only once the
+    root has exited and holds it open until then, so the retry that ends a live root copies
+    the lines written up to then.
+    The drain stand-in puts back the host's own flag, so the copy runs this host's file code."""
+    import kiro_crew.acp.runtime as rt_mod
+    from kiro_crew import diagnostics_kiro_home_logs
+    from kiro_crew.config.paths import config_dir
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
+    rt, _, proc = _make_runtime()
+    _neuter_kill_side_effects(monkeypatch, proc)
+    host_is_windows = rt_mod.platform_compat.IS_WINDOWS
+    drains = []
+
+    async def _drain(process):
+        monkeypatch.setattr(rt_mod.platform_compat, "IS_WINDOWS", host_is_windows)
+        drains.append(process)
+        if root_reaped or len(drains) > 1:
+            process.returncode = 0  # what the real drain's process.wait() reaps
+        if len(drains) == 1:
+            raise rt_mod.platform_compat.WindowsTreeDrainPending(root_pid=process.pid, pending=1)
+        return True
+
+    monkeypatch.setattr(rt_mod.platform_compat, "terminate_windows_asyncio_tree", _drain)
+    log = tmp_path / "kiro-home" / "logs" / f"20261219T000000000-{proc.pid}" / "mcp.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("marker 1\n", encoding="utf-8")
+    kept = config_dir() / "logs" / "exited-runtimes" / log.parent.name / "mcp.log"
+
+    monkeypatch.setattr(rt_mod.platform_compat, "IS_WINDOWS", True)
+    with pytest.raises(rt_mod.platform_compat.WindowsTreeDrainPending):
+        await rt.kill(expected=True, reason="provider shutdown")
+    if root_reaped:
+        assert kept.read_text(encoding="utf-8") == "marker 1\n"
+    else:
+        assert not kept.parent.exists(), "a kill that kept a live root copied its log"
+        assert list(rt._held_logs) == [log.parent.name], "the live root's log was not held"
+
+    with log.open("a", encoding="utf-8") as appended:
+        appended.write("marker 2\n")
+    monkeypatch.setattr(rt_mod.platform_compat, "IS_WINDOWS", True)
+    await rt.kill(expected=True, reason="provider shutdown")
+
+    assert drains == [proc, proc]
+    assert rt._process is None
+    assert list(rt._held_logs) == [diagnostics_kiro_home_logs._KEPT]
+    want = "marker 1\n" if root_reaped else "marker 1\nmarker 2\n"
+    assert kept.read_text(encoding="utf-8") == want
 
 
 @pytest.mark.asyncio

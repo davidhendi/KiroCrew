@@ -39,6 +39,7 @@ from urllib.parse import quote, urlencode
 from kiro_crew import (
     __version__,
     agent_scratch,
+    bounded_read,
     diagnostics_host_name,
     diagnostics_issue_note,
     diagnostics_kiro_home_logs,
@@ -506,9 +507,9 @@ def _kiro_cli_chat_log() -> Path | None:
     return None
 
 
-def _kiro_cli_extra_logs() -> list[Path]:
+def _kiro_cli_extra_logs(*, every_kept: bool = False) -> list[Path]:
     # kiro-cli 3.x's per-process logs go after the kiro-log ones; readers name them by folder.
-    home_logs = diagnostics_kiro_home_logs.protocol_logs()
+    home_logs = diagnostics_kiro_home_logs.protocol_logs(every_kept=every_kept)
     out: list[Path] = []
     for base in _kiro_log_dirs():
         for level in _kiro_log_levels(base):
@@ -673,126 +674,104 @@ _RESPONSE_TRIM_NOTE = (
 _DEFAULT_LOG_TAIL = 200
 
 
-def _read_log_tail(path: Path, max_bytes: int) -> str | None:
-    """Tail a log file through one descriptor, refusing a symlinked final component.
+def _open_log_checked(path: Path) -> int | None:
+    """Open a log for reading, refusing a symlinked final component; None on any refusal.
 
-    Closes the check-then-open TOCTOU window that a plain ``path.open()`` leaves:
-    the source directories include the world-writable ``/tmp/kiro-log``, so a
-    local principal could swap a validated regular file for a symlink to
-    ``~/.ssh/config`` between the ``is_sensitive_path`` check and the read, and a
-    following ``open`` would return the sensitive target's bytes (redaction is no
-    backstop — a ``.ssh``/``.pem`` body matches no credential pattern).
+    Closes the check-then-open TOCTOU window a plain ``path.open()`` leaves: the
+    source directories include the world-writable ``/tmp/kiro-log``, so a local
+    principal could swap a validated regular file for a symlink to ``~/.ssh/config``
+    between the ``is_sensitive_path`` check and the read, and a following ``open``
+    would return the sensitive target's bytes (redaction is no backstop — a
+    ``.ssh``/``.pem`` body matches no credential pattern).
 
-    Where the platform offers ``O_NOFOLLOW`` (POSIX) the open uses it, so the
-    kernel refuses at open time if the final component is a symlink (``ELOOP``);
-    the descriptor is then ``fstat``-confirmed to be a regular file and THAT
-    descriptor is tailed, so the bytes returned are provably from the path that
-    was validated, not one swapped in afterward. ``O_NOFOLLOW`` guards only the
-    FINAL component; the intermediate dirs are the source pickers' own fixed,
-    non-symlinked anchors (``_usable_dir`` already rejects a linked ``kiro-log``).
+    Where the platform offers ``O_NOFOLLOW`` (POSIX) the kernel refuses at open time
+    if the final component is a symlink (``ELOOP``). It guards only the FINAL
+    component; the intermediate dirs are the source pickers' own fixed, non-symlinked
+    anchors (``_usable_dir`` already rejects a linked ``kiro-log``). Windows has no
+    such flag, and ``is_symlink`` plus ``S_ISREG`` is not enough there: a JUNCTION is
+    a reparse point ``is_symlink`` does not report, and the only link an unprivileged
+    Windows user can create, so one swapped in after the check and pointing at a
+    regular sensitive file would pass both. The Windows open is
+    ``platform_compat.open_file_for_shared_read``, which shares delete, so a
+    descriptor held for a runtime's life never blocks the engine's delete or rename
+    of its log.
 
-    Where the platform lacks ``O_NOFOLLOW`` (Windows) the flag is omitted, and an
-    ``is_symlink`` check plus the regular-file ``fstat`` is not enough on its own:
-    a Windows JUNCTION is a reparse point ``is_symlink`` does not report, and it
-    is the only link an unprivileged Windows user can create -- so the platform
-    where planting one is easiest is the platform with no kernel no-follow. A
-    reparse point swapped in after the check and pointing at a regular sensitive
-    file satisfies ``S_ISREG``, and its bytes would reach the caller.
+    An IDENTITY MATCH closes that on every platform: ``os.lstat`` describes the path
+    WITHOUT following its final component, ``os.fstat`` what the descriptor opened,
+    and the open is refused unless the two name the same file (``st_dev``/``st_ino``;
+    on Windows the file's volume and index). A final component that is a link of any
+    kind fails it (``lstat`` sees the link, the descriptor its target), and so does a
+    swap landing between the ``lstat`` and the open. ``O_NOFOLLOW`` remains a POSIX
+    STRENGTHENING -- it refuses at open time rather than after -- not a precondition.
 
-    An IDENTITY MATCH closes that, and it closes it on every platform rather than
-    only the one missing a flag. ``os.lstat`` describes the path WITHOUT following
-    its final component, ``os.fstat`` describes what the descriptor actually
-    opened, and this function refuses unless the two name the same file
-    (``st_dev``/``st_ino``; on Windows those come from the file's volume and
-    index). Two things fail that comparison: a final component that is a link of
-    any kind, because ``lstat`` sees the link while the descriptor sees its
-    target, and a swap landing between the ``lstat`` and the open, because the
-    descriptor then holds a different file. So the bytes returned are provably
-    from the path that was checked. ``O_NOFOLLOW`` remains a POSIX
-    STRENGTHENING -- it refuses at open time rather than after -- not a
-    precondition for reading.
-
-    This is the module's ONLY tail reader: both the agent-facing
-    :func:`read_kiro_cli_logs` and :func:`collect_bundle` read through it, so the
-    check-then-open hardening cannot be present in one path and missing in the
-    other (a second reader with mirrored comments would drift).
-
-    Returns ``None`` (skip this source) on any refusal or non-regular file rather
-    than raising. The byte cut lands on a LINE boundary, same as the bundle
-    collector's own tail: a cut inside ``Authorization: Basic <b64>`` would keep
-    the credential and drop the header token that redacts it, so the partial
-    first line is discarded. When the window holds NO newline at all -- the
-    file's final line is itself longer than ``max_bytes`` -- there is no boundary
-    to cut on and the whole chunk is a partial line, so only the truncation
-    marker is returned. That case loses one oversized entry, which is the
-    correct trade against emitting a fragment whose redaction anchor was cut
-    away.
-
-    ``O_NONBLOCK`` is set for the same check-then-open window: ``O_NOFOLLOW``
-    refuses a swapped-in SYMLINK, but the same local writer to the world-writable
-    ``/tmp/kiro-log`` can swap the validated regular file for a FIFO, and an
-    ``O_RDONLY`` open of a FIFO with no writer BLOCKS INDEFINITELY — the
-    ``S_ISREG`` guard below cannot run, because it only sees a descriptor the
-    open already returned, so the agent's tool call would hang rather than be
-    refused. With ``O_NONBLOCK`` the FIFO open returns immediately and the
-    ``S_ISREG`` check then rejects it. It is a no-op for the regular-file case
-    (``O_NONBLOCK`` has no effect on regular-file reads).
+    ``O_NONBLOCK`` covers the same window: the same local writer can swap in a FIFO,
+    and an ``O_RDONLY`` open of a FIFO with no writer BLOCKS INDEFINITELY, before the
+    ``S_ISREG`` guard can see a descriptor, so the agent's tool call would hang
+    rather than be refused. With it the open returns at once and ``S_ISREG`` rejects
+    the FIFO; it has no effect on a regular file. The caller owns the descriptor.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         # lstat BEFORE the open, and do not follow the final component: this is
         # the identity the descriptor below must match.
         pre = os.lstat(path)
-    except OSError:
-        return None
-    try:
-        fd = os.open(str(path), flags)
-    except OSError:
         # ELOOP (final component is a symlink, where O_NOFOLLOW is honored) lands
-        # here too — refuse, do not fall back to a following open.
+        # in the except too — refuse, do not fall back to a following open.
+        if platform_compat.IS_WINDOWS:
+            fd = platform_compat.open_file_for_shared_read(path)
+        else:
+            fd = os.open(str(path), flags)
+    except OSError:
         return None
     try:
+        # Windows: text mode, as a CRT open is (CRLF reads as LF); no O_TEXT off Windows.
+        if platform_compat.IS_WINDOWS and (o_text := getattr(os, "O_TEXT", None)) is not None:
+            import msvcrt
+
+            msvcrt.setmode(fd, o_text)  # type: ignore[attr-defined,unused-ignore]
         st = os.fstat(fd)
-        if not stat_module.S_ISREG(st.st_mode):
-            return None
-        if (st.st_dev, st.st_ino) != (pre.st_dev, pre.st_ino):
-            # The descriptor is not the file that was checked: either the final
-            # component is a link the open followed (lstat saw the link, fstat
-            # sees its target) or it was swapped between the two calls. This is
-            # the whole Windows defense, where there is no O_NOFOLLOW to refuse
-            # a junction at open time, and it costs one stat on every platform.
-            return None
-        size = st.st_size
+        # A mismatch is a link the open followed (lstat saw the link, fstat sees its
+        # target) or a swap between the two calls: the whole Windows defense.
+        if stat_module.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (pre.st_dev, pre.st_ino):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def _tail_fd(fd: int, max_bytes: int) -> bytes | None:
+    """The newest at most *max_bytes* of an open log, cut on a line boundary; None on error.
+
+    Seeks from the start of the file by its own ``fstat`` size, so a descriptor held
+    a while reads the file's current size. The cut lands on a LINE boundary, same as
+    the bundle collector's own tail: a cut inside ``Authorization: Basic <b64>``
+    would keep the credential and drop the header token that redacts it. A longer file
+    is read from one byte before the window and cut after its first newline, so a partial
+    first line goes and a window opening right after a newline keeps its first line. A
+    read with NO newline (the final line is longer than ``max_bytes``) returns only the
+    marker: one oversized entry lost beats a fragment cut away from its redaction anchor.
+    """
+    try:
+        size = os.fstat(fd).st_size
+        os.lseek(fd, max(0, size - max_bytes - 1), os.SEEK_SET)
         if size > max_bytes:
-            os.lseek(fd, size - max_bytes, os.SEEK_SET)
             marker = b"...[truncated: showing last %d bytes]...\n" % max_bytes
-            raw = os.read(fd, max_bytes)
-            # Drop the partial line the offset landed inside (line-boundary cut).
+            raw = bounded_read.bounded_read_fd(fd, max_bytes + 1)
             nl = raw.find(b"\n")
             if nl == -1:
-                # No newline anywhere in the window: the file's final line is
-                # itself longer than max_bytes, so the WHOLE chunk is one
-                # partial line and there is no boundary to cut on. Return only
-                # the marker. Emitting the fragment would be a credential
-                # disclosure, not a cosmetic truncation: `_EXTRA_REDACTIONS`
-                # anchors on the header NAME and redacts to end-of-line, so a
-                # cut landing after `Authorization:` but before its value
-                # strips the token that redacts it and hands the raw secret to
-                # the caller -- and the caller here is an agent's model
-                # context. A serialized JSON-RPC frame is exactly the shape
-                # that gets this long. Dropping one oversized entry loses
-                # evidence; keeping half of it leaks.
+                # The fragment would be a credential disclosure: `_EXTRA_REDACTIONS`
+                # anchors on the header NAME, so a cut after `Authorization:` hands its
+                # raw value to the caller, an agent's model context. A serialized
+                # JSON-RPC frame is exactly the shape that gets this long.
                 raw = marker
             else:
                 raw = marker + raw[nl + 1 :]
         else:
-            # `size` is a snapshot, so the read is bounded by `max_bytes` and not
-            # by EOF: a file being appended to faster than this loop drains it
-            # never reaches EOF, and an unbounded loop would grow `chunks` until
-            # the MCP process is OOM-killed. The world-writable log directory is
-            # exactly where a local writer can do that, and it is the same
-            # adversary O_NOFOLLOW and O_NONBLOCK are here for. `max_bytes` is a
-            # hard ceiling on every branch, not only the truncating one.
+            # `size` is a snapshot, so the read is bounded by `max_bytes`, not EOF: a
+            # file appended to faster than this loop drains it never reaches EOF, and
+            # `chunks` would grow until the MCP process is OOM-killed -- the same
+            # world-writable-directory adversary O_NOFOLLOW and O_NONBLOCK are here for.
             chunks: list[bytes] = []
             remaining = max_bytes
             while remaining > 0:
@@ -804,9 +783,30 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
             raw = b"".join(chunks)
     except OSError:
         return None
+    return raw
+
+
+def _read_log_tail(path: Path, max_bytes: int) -> str | None:
+    """Tail a log file through one descriptor, refusing a symlinked final component.
+
+    The bytes returned are provably from the path that was checked
+    (:func:`_open_log_checked`), cut on a line boundary (:func:`_tail_fd`). Returns
+    ``None`` (skip this source) on any refusal or non-regular file rather than raising.
+
+    This is the module's ONLY tail reader: both the agent-facing
+    :func:`read_kiro_cli_logs` and :func:`collect_bundle` read through it, so the
+    check-then-open hardening cannot be present in one path and missing in the
+    other (a second reader with mirrored comments would drift). Its two helpers are
+    that same reader, split so a caller can hold the descriptor between them.
+    """
+    fd = _open_log_checked(path)
+    if fd is None:
+        return None
+    try:
+        raw = _tail_fd(fd, max_bytes)
     finally:
         os.close(fd)
-    return raw.decode("utf-8", errors="replace")
+    return None if raw is None else raw.decode("utf-8", errors="replace")
 
 
 def _tail_lines(text: str, tail: int) -> str:
@@ -1580,7 +1580,7 @@ def collect_bundle(
         for log in _scratch_kiro_chat_logs():
             # Named for its scratch dir: every per-process log is `kiro-chat.log`.
             text_sources.append((f"kiro-chat/{_scratch_log_dir_name(log)}.log", log, True))
-        for extra in _kiro_cli_extra_logs():
+        for extra in _kiro_cli_extra_logs(every_kept=True):
             # Named for its folder, like the scratch chat logs above, when it has one.
             folder = diagnostics_kiro_home_logs.folder_of(extra)
             member = f"kiro-cli-{extra.stem}/{folder}.log" if folder else f"kiro-cli-{extra.name}"
