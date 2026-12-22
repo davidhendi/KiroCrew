@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const {
   sanitizeWindowState,
   captureWindowState,
+  trackFrameDrift,
   isVisibleOn,
   DEFAULT_BOUNDS,
 } = require("../window-state");
@@ -292,6 +293,31 @@ test("the main window state is captured with the state saved last", () => {
   const persist = source.match(/function persistMainWindowState\(\) \{([\s\S]*?)\n  \}\n/);
   assert.ok(persist, "persistMainWindowState missing");
   assert.match(persist[1], /saved: store\.get\("windowState"\)/);
+});
+
+// ── trackFrameDrift ──
+
+function driftWin(frame) {
+  return Object.assign(new (require("node:events").EventEmitter)(), { getNormalBounds: () => frame });
+}
+
+test("trackFrameDrift: a difference too large to be drift is not measured as drift", () => {
+  const frame = { x: 0, y: 0, width: 1600, height: 900 };
+  const correct = trackFrameDrift(driftWin(frame), { x: 0, y: 0, width: 1800, height: 900 }, () => 1.25);
+  assert.deepStrictEqual(correct(frame), frame);
+});
+
+test("trackFrameDrift: a window built with no position keeps its reported one", () => {
+  const frame = { x: 322, y: 110, width: 1284, height: 866 };
+  const correct = trackFrameDrift(driftWin(frame), { width: 1280, height: 860 }, () => 1.25);
+  assert.deepStrictEqual(correct(frame), { x: 322, y: 110, width: 1280, height: 860 });
+});
+
+test("trackFrameDrift: a window shrunk to the minimum stays restorable", () => {
+  const win = driftWin({ x: 0, y: 0, width: 1004, height: 706 });
+  const correct = trackFrameDrift(win, { x: 0, y: 0, width: 1000, height: 700 }, () => 1.25);
+  win.emit("will-resize");
+  assert.deepStrictEqual(correct({ x: 0, y: 0, width: 550, height: 600 }), { x: 0, y: 0, width: 550, height: 600 });
 });
 
 // ── captureWindowState: transient (app-raised) fullscreen ──
