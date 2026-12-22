@@ -798,6 +798,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TEXT_INJECTED_META_KEY,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
+        WIRE_AUTOMATION_META_KEY,
         WORKFLOW_FOLLOWUP_KIND,
         RecoveryPayload,
         RecoveryProvenance,
