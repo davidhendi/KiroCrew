@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import weakref
 from typing import Any
+
+from kiro_crew.dashboard import chat_yolo
 
 #: The ``_trust_scope`` prefix of a hub conductor's Trust carried to its bound worker
 #: on this crew (rfc-conductor-remote-dispatch §4). It stands in for Trust, so the
 #: ceiling's ``trust`` verdict masks it wherever it is honoured.
 REMOTE_TRUST_SCOPE_PREFIX = "remote-dispatch:"
+
+#: The session whose own YOLO a slot's ``_trust`` rests on, by slot.
+_YOLO_SESSIONS: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
 
 
 def remote_scope_denied(scope: str) -> bool:
@@ -68,7 +74,41 @@ def trust_carries(slot: Any) -> bool:
     card trust (``_trust_card_scoped``): that covers the crew member and the subagents
     it spawns (:func:`trust_reaches_subagents`), not other sessions it opens, which
     are born asking on the conductor's card. Every creator posture goes through this.
+    Nor for a Trust that rests on a creator's YOLO (:func:`yolo_session`): a copy
+    would outlive that YOLO, so ``yolo_inheritance.carry_to_new`` passes it on marked.
     """
+    if yolo_session(slot):
+        return False
     return trust_reaches_subagents(slot) and (
         getattr(slot, "_trust_card_scoped", False) is not True
     )
+
+
+def yolo_session(slot: Any) -> str:
+    """The session whose own YOLO *slot*'s ``_trust`` rests on, ``""`` for a Trust of its own."""
+    try:
+        return _YOLO_SESSIONS.get(slot, "")
+    except TypeError:  # not a chat slot: no weak reference, or no hash
+        return ""
+
+
+def rest_trust_on(slot: Any, session: str) -> None:
+    """Record that *slot*'s ``_trust`` rests on *session*'s YOLO; ``""`` for its own."""
+    _YOLO_SESSIONS.pop(slot, None)
+    if session:
+        _YOLO_SESSIONS[slot] = session
+
+
+def yolo_trust_ended(slot: Any) -> bool:
+    """Whether *slot*'s ``_trust`` rests on a YOLO that is not live now. A memory read."""
+    session = yolo_session(slot)
+    return bool(session) and not chat_yolo.live(session)
+
+
+def lent_auto_ended(session: str) -> bool:
+    """Whether a slot on *session* stored ``"auto"`` for a Trust whose YOLO is not live now."""
+    # circular import: chat_utils_slots imports state, whose chat_slot imports this module.
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    slots = [slot for ref in _YOLO_SESSIONS.keyrefs() if (slot := ref()) is not None]
+    return any(effective_session_key(s) == session and yolo_trust_ended(s) for s in slots)

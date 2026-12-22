@@ -36,6 +36,7 @@ from aiohttp import web
 
 from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF, all_chats_stored
 from kiro_crew.dashboard import chat_yolo
+from kiro_crew.dashboard.yolo_inheritance import hand_down
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -1149,6 +1150,10 @@ async def chat_yolo_pick(
             continue
         _sweep_pending_approvals(state, s, "yolo", audit_caller, stop_of)
         swept.add(s.key)
+    # The sessions this chat created follow it on Trust while its YOLO lives.
+    for worker in hand_down(state, slot, audit_caller):
+        _sweep_pending_approvals(state, worker, "trust", audit_caller)
+        swept.add(worker.key)
     # Its sub-agents' override cards wait in the gateway's coordinator, not the chat;
     # a card names its chat, not its run, so none is answered while a run under the
     # chat came from a turn its YOLO does not reach (as for the ordinary cards below).

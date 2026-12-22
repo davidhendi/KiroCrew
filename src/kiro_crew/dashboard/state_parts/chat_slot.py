@@ -9,6 +9,7 @@ from kiro_crew._facade_bindings import own_methods
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
+from kiro_crew.dashboard.approval_posture import rest_trust_on, yolo_trust_ended
 from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
@@ -1265,16 +1266,18 @@ class _ChatSlot:
     # landed is not honoured by any reader: tool approval, inheritance, the stored
     # session policy and the picker all read these. A write of a denied grant holds
     # nothing, so a grant committed late (after an await, past the deny teardown)
-    # cannot come back when a later policy allows the mode again.
+    # cannot come back when a later policy allows the mode again. A ``_trust`` that rests
+    # on a creator's YOLO (``yolo_inheritance``) also reads back only while that is live.
     @property
     def _trust(self) -> bool:
-        return self._trust_held and session_mode_permitted("trust")
+        return self._trust_held and session_mode_permitted("trust") and not yolo_trust_ended(self)
 
     # A change is reported to ``chat_trust_restart``, which records the chats holding a
     # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
         was = getattr(self, "_trust_held", False)
+        rest_trust_on(self, "")  # a direct write is a decision of its own
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
             note_trust_changed()

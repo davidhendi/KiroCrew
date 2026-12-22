@@ -38,7 +38,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from kiro_crew.dashboard.approval_posture import trust_carries
+from kiro_crew.dashboard.approval_posture import trust_carries, yolo_session
 
 Posture = Literal["trust", "trust_reads", "normal"]
 
@@ -83,6 +83,10 @@ def inherit_posture(child: Any, creator: Any) -> None:
         running_asks_nobody(creator)
     )
     child._posture_inherited = True
+    # circular import: yolo_inheritance imports this module at module level.
+    from kiro_crew.dashboard.yolo_inheritance import carry_to_new
+
+    carry_to_new(child, creator)
 
 
 def _verified_child(child: Any, parent_key: str) -> bool:
@@ -113,12 +117,14 @@ def is_profile_worker(slot: Any) -> bool:
 
 
 def plan_descendant_postures(
-    slots: Iterable[Any], root: Any, *, may_raise: bool
+    slots: Iterable[Any], root: Any, *, may_raise: bool, carried: Posture | None = None
 ) -> list[PostureChange]:
     """What each inheriting descendant of *root* should hold after *root*'s change.
 
     *root* already carries its new mode. *may_raise* is False for a caller that may
     set only *root* itself (an app or a cron); then the plan only ever lowers.
+    *carried* names the posture to hand down when it is not one *root*'s own flags
+    carry (``yolo_inheritance``).
     """
     live = [s for s in slots if s is not root]
     by_creator: dict[str, list[Any]] = {}
@@ -136,7 +142,8 @@ def plan_descendant_postures(
     seen: set[int] = {id(root)}
     # (creator key, the posture that creator now carries, whether every edge
     # from *root* down to that creator is gateway-authored)
-    frontier: list[tuple[str, Posture, bool]] = [(str(root.key), carried_posture(root), True)]
+    first = carried or carried_posture(root)
+    frontier: list[tuple[str, Posture, bool]] = [(str(root.key), first, True)]
     while frontier:
         parent_key, target, path_verified = frontier.pop()
         for child in by_creator.get(parent_key, []):
@@ -149,7 +156,9 @@ def plan_descendant_postures(
                 # children follow it when ITS mode changes, never past it from here,
                 # so a walk from above cannot re-hand a grant someone else set on it.
                 continue
-            raising = _RANK[target] > _RANK[current]
+            # A Trust that rests on a YOLO ends with it: handing down Trust still raises it.
+            lasting = target == "trust" and bool(yolo_session(child))
+            raising = lasting or _RANK[target] > _RANK[current]
             # A raise also needs the child to be the only slot on its session: the
             # session's stored policy is written once per sharing slot, and a slot
             # that shares it through a link vouches for nothing.
@@ -161,7 +170,7 @@ def plan_descendant_postures(
             if raising and (shared or not verified):
                 # Not raised, so nothing below it is raised by this walk either.
                 continue
-            if target != current:
+            if lasting or target != current:
                 plan.append(PostureChange(child, target))
             # An inherited child carries what it was just given.
             frontier.append((str(child.key), target, verified))
