@@ -48,7 +48,8 @@
     button: 1, link: 1, checkbox: 1, radio: 1, tab: 1, menuitem: 1, option: 1,
     "switch": 1, combobox: 1, textbox: 1
   };
-  var SECRET_NAME_RE = /(^|[^a-z])(password|passwd|pwd|otp|totp|mfa|cvv|cvc|secret|token|apikey)([^a-z]|$)/i;
+  // A term of several words can be parted by a space: `splitCamel` puts it there.
+  var SECRET_NAME_RE = /(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)/i;
   // `autocomplete` tokens that name a secret field whatever it is called.
   // Kept equal to `dom_census.SECRET_AUTOCOMPLETE` by a test.
   var SECRET_AUTOCOMPLETE = ["current-password", "new-password", "one-time-code", "cc-csc"];
@@ -65,16 +66,23 @@
   }
   // *s* with each run of white space made one space and both ends trimmed. The
   // text is rebuilt whole, so a credential in it is never split.
-  function squashSpace(s) {
-    var out = "", gap = false;
-    for (var i = 0; i < s.length; i++) {
-      if (isSpace(s.charCodeAt(i))) { gap = true; continue; }
-      if (gap && out) out += " ";
-      gap = false;
-      out += s.charAt(i);
+  function squashSpace(s) { return spaceWords(s).join(" "); }
+  // How many elements *sel* finds that *keep* keeps, in the top document, its open
+  // shadow roots and same-origin frames, 8 deep: a root too deep to look in counts
+  // as one, so the screenshot it guards is refused, not let through.
+  function countFields(sel, keep) {
+    var n = 0;
+    function count(root) {
+      var found = root.querySelectorAll(sel);
+      for (var i = 0; i < found.length; i++) if (keep(found[i])) n++;
     }
-    return out;
+    count(document);
+    return scanFrames(document, count).deep + n;
   }
+  var HOLDS_VALUE = "input,textarea,iframe,frame,object,embed";
+  // Whether *el* shows a document of its own inside a secret field: only this page can
+  // tell what the frame is part of, so it counts as a filled secret field.
+  function heldFrame(el) { return RC_EMB.test(el.tagName) && insideSecretEditable(el); }
   // The words of *s*, split at runs of white space, with no empty word.
   function spaceWords(s) {
     var words = [], word = "";
@@ -91,8 +99,7 @@
   }
 
   // A camelCase name split into words (`otpCode` -> `otp Code`, `OTPCode` ->
-  // `OTP Code`), so the name rule's word boundaries see `otp` as a word. The rule
-  // is tested on the name as written too: `apiKey` splits to `api Key`.
+  // `OTP Code`), so the name rule's word boundaries see `otp` as a word.
   function splitCamel(s) {
     return s.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
   }
@@ -107,17 +114,35 @@
   // SPA that re-renders for hours does not pin every element ever walked.
   refs.forEach(function (el, r) { if (!el || !el.isConnected) refs.delete(r); });
 
+  // *el* as its own class reads it: a form's control hides the member of the form it is
+  // named like (`matches`, `parentNode`), in the isolated world too. For reads and calls
+  // only; a DOM function takes *el* itself.
+  function plain(el) {
+    if (Object.prototype.toString.call(el) !== "[object HTMLFormElement]") return el;
+    return new Proxy(el, { get: function (form, key) {
+      if (typeof key === "symbol") return undefined;
+      var v = Reflect.get(HTMLFormElement.prototype, key, form);
+      return typeof v === "function" ? v.bind(form) : v;
+    } });
+  }
+  function tagOf(el) { return el ? (plain(el).tagName || "").toLowerCase() : ""; }
+  function attrOf(el, name) { return plain(el).getAttribute(name); }
+  function opacityOf(cs) {
+    var m = /opacity\(\s*([0-9.]+)(%?)\s*\)/.exec(cs.filter || "");
+    return parseFloat(cs.opacity || "1") * (m ? parseFloat(m[1]) / (m[2] ? 100 : 1) : 1);
+  }
+
   function visible(el) {
     var style = window.getComputedStyle(el);
     if (!style) return false;
     if (style.display === "none" || style.visibility === "hidden") return false;
-    var rect = el.getBoundingClientRect();
+    var p = plain(el), rect = p.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return false;
     // `display: none` up the tree. checkVisibility() reads the flat tree; the
     // offsetParent test does not cross a shadow root, so content slotted into a
     // web component's fixed dialog (Alaska's fs-auro-dialog) read as hidden.
-    if (typeof el.checkVisibility === "function") return el.checkVisibility();
-    if (el.offsetParent === null && style.position !== "fixed") return false;
+    if (typeof p.checkVisibility === "function") return p.checkVisibility();
+    if (p.offsetParent === null && style.position !== "fixed") return false;
     return true;
   }
 
@@ -136,19 +161,18 @@
   // own, so only its style decides, not checkVisibility(). Pieces join with no
   // separator, as textContent joins them: "$1<span>.99</span>" reads "$1.99".
   function drawnText(node, depth) {
-    if (node.nodeType === 3) return node.nodeValue;
+    if (node.nodeType === 3) return insideSecretEditable(node) ? "" : node.nodeValue;
     if (node.nodeType !== 1 || depth > 16) return "";
-    var tag = node.tagName.toLowerCase();
-    if (NAMELESS_TAGS[tag] || secretish(node)) return "";
-    if (node.getAttribute("aria-hidden") === "true") return "";
+    var tag = tagOf(node), p = plain(node);
+    if (NAMELESS_TAGS[tag] || attrOf(node, "aria-hidden") === "true") return "";
     var style = window.getComputedStyle(node);
     if (!style || style.display === "none" || style.visibility === "hidden") return "";
     if (tag === "slot" && typeof node.assignedNodes === "function") {
       return joinText(node.assignedNodes({ flatten: true }), depth);
     }
-    if (style.display !== "contents" && typeof node.checkVisibility === "function" &&
-        !node.checkVisibility()) return "";
-    return joinText(node.childNodes || [], depth);
+    if (style.display !== "contents" && typeof p.checkVisibility === "function" &&
+        !p.checkVisibility()) return "";
+    return joinText(p.childNodes || [], depth);
   }
 
   function joinText(nodes, depth) {
@@ -172,14 +196,10 @@
     var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     var r = el.getBoundingClientRect();
     var cs = view.getComputedStyle(el);
-    var fop = function (s) {
-      var m = /opacity\(\s*([0-9.]+)(%?)\s*\)/.exec(s.filter || "");
-      return m ? parseFloat(m[1]) / (m[2] ? 100 : 1) : 1;
-    };
     if (r.width < 2 || r.height < 2 || cs.display === "none" || cs.visibility === "hidden"
-        || parseFloat(cs.opacity || "1") * fop(cs) <= 0.05) return "hidden";
+        || opacityOf(cs) <= 0.05) return "hidden";
     // Up the composed tree, as `_INSPECT_JS` walks: through slots and shadow hosts.
-    var up = function (n) { return n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null; };
+    var up = function (n) { n = plain(n); return n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null; };
     // The nearest scroll box below any fixed ancestor (the window's own scrolling,
     // html and body, is the scrollX/scrollY test below), and whether the field is
     // fixed with no scroll box between: then no scroll moves it.
@@ -238,21 +258,23 @@
   function drawsChildren(el, cs) {
     if (!cs || isFrame(el) || cs.display === "none") return false;
     if (cs.visibility === "hidden" || cs.visibility === "collapse" || cs.contentVisibility === "hidden") return false;
-    var m = /opacity\(\s*([0-9.]+)(%?)\s*\)/.exec(cs.filter || "");
-    if (parseFloat(cs.opacity || "1") * (m ? parseFloat(m[1]) / (m[2] ? 100 : 1) : 1) <= 0.05) return false;
+    if (opacityOf(cs) <= 0.05) return false;
     if (/hidden|clip|auto|scroll/.test(cs.overflow + " " + cs.overflowX + " " + cs.overflowY)) return false;
     if (/paint|strict|content/.test(cs.contain || "")) return false;
     if ((cs.clipPath || "none") !== "none" || (cs.clip || "auto") !== "auto") return false;
     return (cs.maskImage || cs.webkitMaskImage || "none") === "none";
   }
 
+  function refuse(code) { return { ok: false, code: code }; }
+  function roleTokens(el) { return spaceWords((attrOf(el, "role") || "").toLowerCase()); }
+  // The role in use: `role` can list several, and the first one known here counts.
   function explicitRole(el) {
-    var r = el.getAttribute && el.getAttribute("role");
-    return r ? r.trim().toLowerCase() : "";
+    var roles = roleTokens(el);
+    return roles.find(function (r) { return r === "heading" || TABLE_ROLES[r]; }) || roles[0] || "";
   }
 
   function inputType(el) {
-    return ((el.tagName || "").toLowerCase() === "input")
+    return tagOf(el) === "input"
       ? String(el.getAttribute("type") || "text").toLowerCase()
       : "";
   }
@@ -260,7 +282,7 @@
   function roleFor(el) {
     var role = explicitRole(el);
     if (role) return role;
-    var tag = el.tagName.toLowerCase();
+    var tag = tagOf(el);
     if (tag === "a") return el.hasAttribute("href") ? "link" : "";
     if (tag === "button") return "button";
     if (tag === "select") return "combobox";
@@ -278,15 +300,15 @@
   }
 
   function interactive(el, role) {
-    var tag = el.tagName.toLowerCase();
+    var tag = tagOf(el);
     if (tag === "a") return el.hasAttribute("href");
     if (INTERACTIVE_TAGS[tag]) {
       if (tag === "input" && inputType(el) === "hidden") return false;
       return true;
     }
-    if (el.isContentEditable) return true;
-    var ti = el.getAttribute && el.getAttribute("tabindex");
-    if (ti !== null && ti !== undefined && ti !== "-1" && ti !== "") return true;
+    if (plain(el).isContentEditable) return true;
+    var ti = attrOf(el, "tabindex");
+    if (ti !== null && ti !== "-1" && ti !== "") return true;
     if (role && INTERACTIVE_ROLES[role]) return true;
     return false;
   }
@@ -294,7 +316,7 @@
   // A field the person filled through a quick ask (quick_ask.py marks it before the
   // write): the agent never reads, focuses, retypes or copies it.
   function asked(el) {
-    return !!(el && el.hasAttribute && el.hasAttribute("data-kc-asked"));
+    return !!el && plain(el).hasAttribute("data-kc-asked");
   }
 
   // While the page holds a filled secret field (a quick-ask field, or a password or
@@ -319,9 +341,28 @@
     return s.indexOf("value") !== -1 || s.indexOf("\\") !== -1;
   }
 
-  // A field whose VALUE must never reach the model: the type says so, or the
-  // name/id/autocomplete does. The snapshot drops its value and `type` refuses it.
+  // Whether a person types or chooses in *el*: a native value field, the host of an
+  // editable region (no element inside one) or an editable role. Not an input that is
+  // only pressed or ticked; that list is kept equal to `dom_census.NO_VALUE_TYPES`.
+  var NO_VALUE_TYPES = ["checkbox", "radio", "submit", "button", "reset", "image"];
+  function typedInto(el) {
+    var tag = tagOf(el);
+    if (tag === "input") return !NO_VALUE_TYPES.includes(inputType(el));
+    return tag === "textarea" || tag === "select" || editingHost(el) ||
+      roleTokens(el).some(function (r) { return EDITABLE_ROLES[r]; });
+  }
+  function editingHost(el) { return ["", "true", "plaintext-only"].includes(String(attrOf(el, "contenteditable")).toLowerCase()); }
+  // Whether the text in *el* must never reach the model: a secret name on a field.
+  function secretField(el) { return secretish(el) && (asked(el) || typedInto(el)); }
+  // The `value` attribute as a name, or "" where it is a secret's. A pressed input draws it.
+  function valueName(el) {
+    var drawn = ["submit", "button", "reset"].includes(inputType(el));
+    return drawn || !secretish(el) ? attrOf(el, "value") || "" : "";
+  }
+  // Whether *el*'s own `value` and attributes must never reach the model: its type or
+  // its name/id/autocomplete says so. The text inside it is `secretField`'s question.
   function secretish(el) {
+    el = plain(el);
     if (inputType(el) === "password") return true;
     // A field the person filled through a quick ask (quick_ask.py marks it before the
     // write): whatever it holds now is theirs, whatever its type or name says.
@@ -330,23 +371,22 @@
     for (var i = 0; i < SECRET_AUTOCOMPLETE.length; i++) {
       if (auto.indexOf(SECRET_AUTOCOMPLETE[i]) !== -1) return true;
     }
-    var named = (el.getAttribute("name") || "") + " " + (el.getAttribute("id") || "") + " " +
+    var named = (el.getAttribute("name") || "") + "|" + (el.getAttribute("id") || "") + "|" +
       (el.getAttribute("autocomplete") || "");
-    // Both spellings: `apiKey` matches as written, `otpCode` only once split.
+    // As written, and split. The bar keeps two attributes from reading as one name.
     return SECRET_NAME_RE.test(named) || SECRET_NAME_RE.test(splitCamel(named));
   }
 
   // A same-origin frame's document, or null (a cross-origin frame, or not a frame).
   // The snapshot walks into the first; the gateway reads the second through its
   // own CDP session (`browser_harness/frames.py`).
-  function frameDoc(el) {
-    var tag = (el && el.tagName || "").toLowerCase();
-    if (tag !== "iframe" && tag !== "frame") return null;
+  function frameDoc(el) { return isFrame(el) ? innerDoc(el) : null; }
+  function innerDoc(el) {
     try { return el.contentDocument || null; } catch (e) { return null; }
   }
 
   function isFrame(el) {
-    var tag = (el && el.tagName || "").toLowerCase();
+    var tag = tagOf(el);
     return tag === "iframe" || tag === "frame";
   }
 
@@ -367,37 +407,43 @@
     return [x, y];
   }
 
+  // Whether *el* is part of what a secret field holds, and not that field itself.
+  function heldPart(el) {
+    return insideSecretEditable(el) && (!secretField(el) || pointed(el, false, [[], []]) || insideSecretEditable(boxParent(el)));
+  }
   function labelText(el) {
-    var doc = el.ownerDocument || document;
-    var lb = el.getAttribute && el.getAttribute("aria-labelledby");
+    var p = plain(el), doc = p.ownerDocument || document;
+    var held = insideSecretEditable(el);
+    // What a secret field holds has no name, whatever its tag. A native field in one (the
+    // box a custom combobox is typed into) keeps the label that names it from outside.
+    var part = held && heldPart(el);
+    if (part && !(["input", "textarea", "select"].includes(tagOf(el)) && typedInto(el))) return "";
+    var lb = attrOf(el, "aria-labelledby");
     if (lb) {
       var parts = lb.split(/\s+/).map(function (id) {
-        var n = doc.getElementById(id);
-        return n ? (n.textContent || "").trim() : "";
+        return openText(doc.getElementById(id)).trim();
       }).filter(Boolean);
       if (parts.length) return parts.join(" ");
     }
-    var al = el.getAttribute && el.getAttribute("aria-label");
-    if (al && al.trim()) return al.trim();
-    if (el.id) {
-      var sel = "label[for=\"" + (window.CSS && CSS.escape ? CSS.escape(el.id) : el.id) + "\"]";
-      var lab = doc.querySelector(sel);
-      if (lab && (lab.textContent || "").trim()) return lab.textContent.trim();
+    var al = attrOf(el, "aria-label");
+    if (!part && al && al.trim()) return al.trim();
+    var id = attrOf(el, "id");
+    if (id) {
+      var sel = "label[for=\"" + (window.CSS && CSS.escape ? CSS.escape(id) : id) + "\"]";
+      var lab = openText(doc.querySelector(sel)).trim();
+      if (lab) return lab;
     }
-    if (el.closest) {
-      var wrap = el.closest("label");
-      if (wrap && (wrap.textContent || "").trim()) return wrap.textContent.trim();
-    }
-    var secret = secretish(el);
-    var attrs = secret ? ["alt", "title", "placeholder"] : ["alt", "title", "placeholder", "value"];
+    var wrap = openText(p.closest("label")).trim();
+    if (wrap) return wrap;
+    var attrs = part ? [] : ["alt", "title", "placeholder"];
     for (var i = 0; i < attrs.length; i++) {
-      var v = el.getAttribute && el.getAttribute(attrs[i]);
+      var v = attrOf(el, attrs[i]);
       if (v && v.trim()) return v.trim();
     }
-    if (secret) return "";
-    var own = (el.textContent || "").replace(/\s+/g, " ").trim();
-    if (own || !el.querySelector || !el.querySelector("slot")) return own;
-    return joinText(el.childNodes || [], 0).replace(/\s+/g, " ").trim();
+    if (held) return "";
+    var own = valueName(el).trim() || openText(el).replace(/\s+/g, " ").trim();
+    if (own || !p.querySelector("slot")) return own;
+    return joinText(p.childNodes || [], 0).replace(/\s+/g, " ").trim();
   }
 
   function accName(el) {
@@ -408,11 +454,11 @@
 
   function stateOf(el, role) {
     var st = {};
-    if (el.disabled === true || (el.getAttribute && el.getAttribute("aria-disabled") === "true")) st.disabled = true;
-    var ac = el.getAttribute && el.getAttribute("aria-checked");
+    if (el.disabled === true || attrOf(el, "aria-disabled") === "true") st.disabled = true;
+    var ac = attrOf(el, "aria-checked");
     if (ac === "true") st.checked = true;
     else if ((role === "checkbox" || role === "radio") && el.checked === true) st.checked = true;
-    var ae = el.getAttribute && el.getAttribute("aria-expanded");
+    var ae = attrOf(el, "aria-expanded");
     if (ae === "true") st.expanded = true;
     else if (ae === "false") st.expanded = false;
     if (inputType(el) === "password") st.password = true;
@@ -637,11 +683,9 @@
   }
 
   function shown(el) {
-    if (el.closest && el.closest("[aria-hidden=\"true\"],[inert]")) return false;
-    if (typeof el.checkVisibility === "function") {
-      return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-    }
-    return visible(el);
+    var p = plain(el);
+    if (p.closest("[aria-hidden=\"true\"],[inert]")) return false;
+    return typeof p.checkVisibility === "function" ? p.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) : visible(el);
   }
 
   function inViewport(r) {
@@ -652,47 +696,47 @@
   function tableRole(el) {
     var role = explicitRole(el);
     if (TABLE_ROLES[role]) return role;
-    var tag = el.tagName.toLowerCase();
+    var tag = tagOf(el);
     if (tag === "summary") return "button";
-    if (el.isContentEditable && tag !== "input") return "textbox";
+    if (plain(el).isContentEditable && tag !== "input") return "textbox";
     if (tag === "input") {
       var t = inputType(el);
       if (t === "search") return "searchbox";
       if (t === "number") return "spinbutton";
       if (t === "range") return "slider";
       if (t === "image") return "button";
-      if (["file", "hidden", "password", "color"].indexOf(t) !== -1) return "";
+      if (["file", "hidden", "password", "color"].includes(t)) return "";
     }
     return roleFor(el);
   }
 
   function disabledEl(el) {
-    return !!((el.matches && el.matches(":disabled")) || (el.closest && el.closest("[aria-disabled=\"true\"]")));
+    var p = plain(el);
+    return p.matches(":disabled") || !!p.closest("[aria-disabled=\"true\"]");
   }
 
   function editable(el, role) {
-    if (el.readOnly || (el.getAttribute && el.getAttribute("aria-readonly") === "true")) return false;
+    if (el.readOnly || attrOf(el, "aria-readonly") === "true") return false;
     if (!EDITABLE_ROLES[role]) return false;
-    var tag = el.tagName.toLowerCase();
+    var tag = tagOf(el);
     return role !== "combobox" || tag === "input" || tag === "textarea" || el.isContentEditable;
   }
 
   function fieldValue(el, role) {
-    if (secretish(el)) return "";
-    if ("value" in el && el.tagName.toLowerCase() !== "button") return String(el.value == null ? "" : el.value);
-    if (el.isContentEditable || role === "combobox") return (el.innerText || "").trim().slice(0, NAME_CAP);
-    var now = el.getAttribute && el.getAttribute("aria-valuenow");
-    return now === null || now === undefined ? "" : String(now);
+    if (secretish(el) || insideSecretEditable(el)) return "";
+    if ("value" in el && tagOf(el) !== "button") return String(el.value == null ? "" : el.value);
+    if (el.isContentEditable || role === "combobox") return openText(el, "innerText").trim().slice(0, NAME_CAP);
+    return attrOf(el, "aria-valuenow") || "";
   }
 
   // The element's identity plus its meaning and its row/form/dialog context: an
   // answer about it is used only while this still matches.
   function guardOf(el, role) {
-    var scope = (el.closest && el.closest("form,dialog,[role=\"dialog\"],article,li,tr,[role=\"row\"]")) || el.parentElement;
+    var scope = plain(plain(el).closest("form,dialog,[role=\"dialog\"],article,li,tr,[role=\"row\"]") || plain(el).parentElement);
     return hash(JSON.stringify([
       el.__kcRef || "", role, accName(el), fieldValue(el, role), !!el.checked, el.selectedIndex == null ? -1 : el.selectedIndex,
-      disabledEl(el), el.getAttribute("aria-expanded"), el.getAttribute("aria-checked"),
-      el.getAttribute("aria-selected"), el.getAttribute("href"),
+      disabledEl(el), attrOf(el, "aria-expanded"), attrOf(el, "aria-checked"),
+      attrOf(el, "aria-selected"), attrOf(el, "href"),
       scope && scope.innerText ? scope.innerText.slice(0, 2000) : ""
     ]));
   }
@@ -702,14 +746,15 @@
     var value = fieldValue(el, role);
     if (value) row.value = value.slice(0, NAME_CAP);
     ["checked", "selected", "expanded"].forEach(function (key) {
-      var v = el.getAttribute("aria-" + key);
+      var v = attrOf(el, "aria-" + key);
       if (v !== null) row[key] = v;
     });
     if (role === "checkbox" || role === "radio") row.checked = String(!!el.checked);
-    if (el.tagName.toLowerCase() === "select") {
+    if (tagOf(el) === "select") {
       row.ops.push("select");
       row.options = [];
-      for (var i = 0; i < el.options.length && row.options.length < 50; i++) {
+      // The options of a select inside a secret field are part of what that field holds.
+      for (var i = heldPart(el) ? Infinity : 0; i < el.options.length && row.options.length < 50; i++) {
         var o = el.options[i];
         if (o.selected || o.disabled || (o.closest && o.closest("optgroup[disabled]"))) continue;
         row.options.push({ i: i, label: (o.label || o.textContent || "").trim().slice(0, NAME_CAP), value: o.value });
@@ -735,8 +780,8 @@
     while ((node = walker.nextNode()) && length < TABLE_TEXT_CAP) {
       var value = (node.textContent || "").trim();
       var parent = node.parentElement;
-      if (!value || !parent || parent.closest("script,style,noscript,template") || !shown(parent)) continue;
-      if (parent.closest("input,textarea,select")) continue;
+      if (!value || !parent || plain(parent).closest("script,style,noscript,template") || !shown(parent)) continue;
+      if (plain(parent).closest("input,textarea,select") || insideSecretEditable(node)) continue;
       range.selectNodeContents(node);
       var r = range.getBoundingClientRect();
       if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) {
@@ -758,9 +803,10 @@
     if (prop === "count") return found.length;
     var el = found[0];
     if (!el) return null;
-    // A secret field reads as null whatever is asked of it.
-    if (inputType(el) === "password" || secretish(el)) return null;
-    if (prop === "text") return (el.innerText || el.textContent || "").trim().slice(0, 200);
+    // A secret field reads as null; another element with a secret name gives its text only.
+    if (insideSecretEditable(el) || (prop !== "text" && secretish(el))) return null;
+    if (prop === "text") return (openText(el, "innerText") || openText(el)).trim().slice(0, 200);
+    el = plain(el);
     if (prop === "value") return String(el.value == null ? "" : el.value).slice(0, 200);
     if (prop === "checked") return !!el.checked;
     if (prop === "box") {
@@ -786,23 +832,16 @@
     var n = 0;
     var seen = 0;
     var deep = 0;
-    function embeds(el) {
-      var tag = (el.tagName || "").toLowerCase();
-      return tag === "iframe" || tag === "frame" || tag === "object" || tag === "embed";
-    }
-    function innerDoc(el) {
-      try { return el.contentDocument || null; } catch (e) { return null; }
-    }
     function walkRoot(root, d) {
-      var all = Array.prototype.slice.call(root.querySelectorAll("*"));
+      var all = Array.prototype.slice.call(plain(root).querySelectorAll("*"));
       if (root.nodeType === 1) all.unshift(root);
       for (var j = 0; j < all.length; j++) {
         var el = all[j];
-        var inner = embeds(el) ? innerDoc(el) : null;
-        if (embeds(el)) seen++;
+        var embeds = RC_EMB.test(el.tagName), inner = embeds ? innerDoc(el) : null;
+        if (embeds) seen++;
         // An `object` or `embed` counts even when its document is readable: the
         // secret-field counts only walk into iframe and frame documents.
-        if (embeds(el) && (!inner || !isFrame(el))) n++;
+        if (embeds && (!inner || !isFrame(el))) n++;
         if (!el.shadowRoot && !inner) continue;
         // Too deep to look: count it, so the guard refuses rather than passes.
         if (d >= 8) { n++; deep++; return; }
@@ -830,7 +869,7 @@
   // the content is cut by its escaped size, with headroom for the envelope.
   var READ_JSON_BUDGET = 3670016;
   // Form controls are left out like `innerText` leaves them out of the light DOM.
-  var READ_SKIP = { script: 1, style: 1, template: 1, noscript: 1, textarea: 1, input: 1, select: 1 };
+  var READ_SKIP = { script: 1, style: 1, template: 1, noscript: 1, textarea: 1, input: 1 };
 
   // The longest prefix of `s` whose JSON-escaped size fits `budget` bytes.
   function capJsonSize(s, budget) {
@@ -846,22 +885,72 @@
     return s;
   }
 
-  // Custom fields hold their value in child text, not an input's value property.
-  function secretEditable(el) {
-    if (!el || el.nodeType !== 1) return false;
-    var ce = String(el.getAttribute("contenteditable")).toLowerCase();
-    return (el.isContentEditable || ce === "" || ce === "true" || ce === "plaintext-only" ||
-      !!EDITABLE_ROLES[explicitRole(el)]) && secretish(el);
+  function chosen(n) { return attrOf(n, "aria-selected") === "true" || attrOf(n, "aria-checked") === "true"; }
+  // Whether a combobox lists choices that are not its value: one that is not typed into.
+  function offers(field) { return explicitRole(field) === "combobox" && !editingHost(field); }
+  function offeredChoice(n) { return explicitRole(n) === "option" && !chosen(n); }
+  // What elements point at by id, anywhere on the page: `at` what one owns or names as its
+  // active choice, `lists` what one owns or controls. Each api call reads it once and anew.
+  var pointers = null;
+  // Whether an id that points at *n* (the element, never its `plain` form) comes from a
+  // secret field or a part of one. What is only controlled counts where it is chosen.
+  function pointed(n, offered, seen) {
+    if (!pointers) {
+      pointers = { at: [], lists: [] };
+      var add = function (root) {
+        root.querySelectorAll("[aria-activedescendant],[aria-owns],[aria-controls]").forEach(function (from) {
+          ["aria-activedescendant", "aria-owns", "aria-controls"].forEach(function (attr, i) {
+            spaceWords(attrOf(from, attr) || "").forEach(function (id) {
+              var link = { to: root.getElementById(id), from: from, owns: i === 1 };
+              if (link.to && i < 2) pointers.at.push(link);
+              if (link.to && i) pointers.lists.push(link);
+            });
+          });
+        });
+      };
+      add(document);
+      scanFrames(document, add);
+    }
+    return pointers.at.some(function (link) { return link.to === n && holds(link.from, link.owns && offered, seen); }) ||
+      (chosen(n) && pointers.lists.some(function (link) { return plain(link.to).contains(n) && holds(link.from, false, seen); }));
   }
-
-  // A scoped ref, shadow root or frame can start inside a protected field.
-  function insideSecretEditable(node) {
-    for (var n = node; n; ) {
-      if (secretEditable(n)) return true;
-      n = n.assignedSlot || n.parentNode || n.host ||
-        (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement) || null;
+  // Whether *node* is, or sits in, what a secret field holds. A scoped ref, shadow
+  // root or frame can start inside a protected field. An option that a custom select
+  // offers, and does not mark as chosen, is the page's own text and not the value.
+  function insideSecretEditable(node) { return holds(node, false, [[], []]); }
+  // *offered*: an option not chosen led here. *seen*: from where, without one and with one.
+  function holds(node, offered, seen) {
+    if (seen[+offered].includes(node)) return false;
+    seen[+offered].push(node);
+    for (var el = node; el; ) {
+      var n = plain(el);
+      if (n.nodeType === 1) {
+        offered = offered || offeredChoice(n);
+        if ((secretField(n) && !(offered && offers(n))) || pointed(el, offered, seen)) return true;
+      }
+      el = n.assignedSlot || n.parentNode || n.host || (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement);
     }
     return false;
+  }
+  // The elements from *root* down whose text, slotted text included, is a secret's.
+  function secretsIn(root) {
+    return [root].concat(Array.from(plain(root).querySelectorAll("*"))).filter(function (raw) {
+      var el = plain(raw);
+      return el.nodeType === 1 && ((secretField(el) && !inputType(el)) || pointed(raw, offeredChoice(el), [[], []]) ||
+        (el.shadowRoot && Array.from(el.childNodes).some(insideSecretEditable)));
+    });
+  }
+
+  // *el*'s text (*prop*, or `textContent`) without what a secret field holds. Every
+  // reader takes text here, or asks `insideSecretEditable` of each text node.
+  function openText(el, prop) {
+    if (!el || insideSecretEditable(el)) return "";
+    var text = plain(el)[prop || "textContent"] || "";
+    if (!text || !secretsIn(el).length) return text;
+    if (prop) return renderedText(el);
+    var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (text = ""; walker.nextNode(); ) if (!insideSecretEditable(walker.currentNode)) text += walker.currentNode.nodeValue;
+    return text;
   }
 
   // A range can have rects even when its text is hidden. Match innerText's
@@ -874,126 +963,122 @@
     if (node.localName === "br" || isFrame(node)) range.selectNode(node);
     else range.selectNodeContents(node);
     if (!range.getClientRects().length) return false;
-    var view = doc.defaultView || window;
     var parentStyle = true, child = node;
     for (var n = node; n; ) {
-      if (n.nodeType === 1) {
-        var style = view.getComputedStyle(n);
+      var p = plain(n);
+      if (p.nodeType === 1) {
+        var style = getComputedStyle(n);
         // Visibility inherits, but a descendant can explicitly restore it.
         if (parentStyle && style.visibility !== "visible") return false;
         parentStyle = false;
-        if (style.display === "none" || style.contentVisibility === "hidden") return false;
-        if (n.localName === "details" && !n.hasAttribute("open")) {
-          var summary = n.firstElementChild;
+        if (style.display === "none" || (style.contentVisibility === "hidden" && !["inline", "contents", "inline-table"].includes(style.display) && !["table", "ruby"].includes(style.display.split("-")[0]))) return false;
+        if (p.localName === "details" && !p.hasAttribute("open")) {
+          var summary = p.firstElementChild;
           while (summary && summary.localName !== "summary") summary = summary.nextElementSibling;
           // Only this details' first summary stays rendered when it is closed.
           if (!summary || child !== summary) return false;
         }
-      } else if (n.nodeType === 9) {
-        try { n = n.defaultView && n.defaultView.frameElement; } catch (e) { return false; }
+      } else if (p.nodeType === 9) {
+        try { n = p.defaultView && p.defaultView.frameElement; } catch (e) { return false; }
         if (!n) break;
         if (!n.getClientRects().length) return false;
-        view = n.ownerDocument.defaultView || window;
         // Visibility does not inherit into a frame document.
         parentStyle = true;
         continue;
       }
       child = n;
-      n = n.assignedSlot || n.parentNode || n.host || null;
+      n = p.assignedSlot || p.parentNode || p.host || null;
     }
     return true;
   }
 
-  // What select-all + copy gives for one node, the whole page and not only the
-  // viewport. An element with a box gives its `innerText`, which leaves out
-  // input values and what is not rendered. Any other element, and a shadow root,
-  // has no `innerText` to trust (it falls back to `textContent`, script bodies
-  // included), so its child nodes are read one by one. Each text node must have
-  // a range box and pass the composed-tree checks that innerText would apply.
-  function readBlock(el, style) {
-    var display = style.display;
-    if (display === "contents" || display === "none") return false;
-    var parent = el.assignedSlot || el.parentElement || (el.parentNode && el.parentNode.host);
-    var view = (el.ownerDocument || document).defaultView || window;
-    var container = parent ? view.getComputedStyle(parent).display : "";
-    // Flex/grid items form separate rendered runs even if their own display is inline.
-    return container === "flex" || container === "inline-flex" ||
-      container === "grid" || container === "inline-grid" ||
-      ["block", "list-item", "table", "table-row", "table-caption", "flow-root", "flex", "grid"].indexOf(display) !== -1;
+  // The element *node*'s box is drawn in: across slots and shadow hosts.
+  function boxParent(node) {
+    node = plain(node);
+    return node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host);
+  }
+  // Whether *el* starts a line. A flex or grid item does even if its own display is inline.
+  function readBlock(el, display) {
+    var parent = boxParent(el);
+    return ["block", "list-item", "table", "table-caption", "flow-root", "flex", "grid"].includes(display) ||
+      !!parent && ["flex", "grid"].includes(getComputedStyle(parent).display.replace("inline-", ""));
   }
 
-  function renderedText(node) {
-    var parts = [], space = false, breaks = 0;
-    function append(text, preserve) {
-      // Native innerText and preformatted text already carry meaningful spacing.
-      if (preserve && text) {
-        if (parts.length && breaks) parts.push("\n".repeat(breaks));
-        else if (parts.length && space && !parts[parts.length - 1].endsWith("\n")) parts.push(" ");
-        parts.push(text);
-        space = false;
-        breaks = 0;
-        return;
-      }
-      for (var i = 0; i < text.length; i++) {
-        var c = text[i];
-        if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f") {
-          space = true;
-          continue;
-        }
-        if (parts.length && breaks) parts.push("\n".repeat(breaks));
-        else if (parts.length && space && parts[parts.length - 1] !== "\n") parts.push(" ");
-        space = false;
-        breaks = 0;
-        parts.push(c);
+  // What select-all + copy gives for *root*, the whole page and not only the viewport,
+  // without what a secret field holds: the browser's own `innerText` for a box with no
+  // secret; only the boxes around one are read node by node, by the plainest of its rules
+  // (`walker_text_fuzz.js` compares the words). A shadow root has no `innerText`: a
+  // paragraph takes one line break there, a cell a space, and blank lines are one.
+  function renderedText(root) {
+    // A frame's document can have no body: an SVG or XML one, or one still in its head.
+    if (!root) return "";
+    // `space`: white space that waits for the next word. `fresh`: at the start of a line,
+    // where it is not drawn. `breaks`: lines a box asks for. `simple`: a layout rule failed.
+    var out = "", space = false, fresh = true, breaks = 0, shadow = root.nodeType === 11, simple = false;
+    function put(text) {
+      out += (out && "\n".repeat(breaks)) + (space && !fresh ? " " : "") + text;
+      breaks = 0;
+      fresh = text.slice(-1) === "\n";
+      space = false;
+    }
+    function edge(lines) {
+      breaks = Math.max(lines, breaks);
+      fresh = !(space = false);
+    }
+    function each(nodes) {
+      for (var i = 0; i < nodes.length; i++) {
+        try { walk(nodes[i]); } catch (e) { if (!simple) throw e; }
       }
     }
     function walk(node) {
-      if (!node || insideSecretEditable(node)) return;
-      var view = (node.ownerDocument || document).defaultView || window;
-      var el = node.nodeType === 1 ? node :
-        node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host);
-      var style = el ? view.getComputedStyle(el) : null;
-      var preserve = style && ["pre", "pre-wrap", "pre-line", "break-spaces"].indexOf(style.whiteSpace) !== -1;
-      if (node.nodeType === 3) {
-        if (textNodeShown(node)) append(node.textContent || "", preserve);
+      var held = insideSecretEditable(node), p = plain(node), tag = tagOf(node), type = p.nodeType;
+      var el = type === 1 ? node : boxParent(node), style = el ? getComputedStyle(el) : null;
+      if (type === 3) {
+        var text = node.data;
+        // Blank text can have no box, as at the end of a wrapped line, and parts two words.
+        if (held || (text.trim() && !textNodeShown(node))) return;
+        if (style.textTransform === "uppercase") text = text.toUpperCase();
+        if (style.textTransform === "lowercase") text = text.toLowerCase();
+        if (text && ["pre", "pre-wrap", "break-spaces", "pre-line"].includes(style.whiteSpace)) return put(text);
+        for (var i = 0; i < text.length; i++) {
+          if (" \t\n\r\f".includes(text[i])) space = true; else put(text[i]);
+        }
         return;
       }
-      var block = false;
-      if (node.nodeType === 1) {
-        if (READ_SKIP[(node.tagName || "").toLowerCase()]) return;
-        if (node.localName === "br") {
-          if (textNodeShown(node)) { breaks = Math.min(2, breaks + 1); space = false; }
-          return;
-        }
-        block = readBlock(node, style);
-        if (block) { breaks = Math.max(1, breaks); space = false; }
-        // An ancestor's innerText includes custom field values. Split only those
-        // ancestors, keeping the rendered text of every unaffected subtree.
-        var descendants = Array.prototype.slice.call(node.querySelectorAll("*"));
-        descendants.unshift(node);
-        var hasSecret = descendants.some(function (el) {
-          // Slotted light-DOM text can sit inside a protected shadow field.
-          return secretEditable(el) || (el.shadowRoot &&
-            Array.prototype.some.call(el.childNodes, insideSecretEditable));
-        });
-        if (!hasSecret && node.getClientRects && node.getClientRects().length > 0 &&
-            typeof node.innerText === "string") {
-          append(node.innerText, true);
-          if (block) { breaks = Math.max(1, breaks); space = false; }
-          else if (style.display === "table-cell") space = true;
-          return;
-        }
-      } else if (node.nodeType !== 11) {
+      if (type !== 1 && type !== 11) return;
+      var display = type === 1 ? style.display : "", kid = p.firstElementChild;
+      var kids = READ_SKIP[tag] || (held && tag === "select") ? [] : p.childNodes;
+      if (tag === "br") {
+        if (held || !textNodeShown(node)) return;
+        if (shadow) edge(Math.min(2, breaks + 1)); else put("\n");
         return;
       }
-      // Inline runs share whitespace state: splitting a word across spans must
-      // not split a credential or a highlighted command into separate lines.
-      for (var i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i]);
-      if (block) { breaks = Math.max(1, breaks); space = false; }
-      else if (style && style.display === "table-cell") space = true;
+      // A box whose contents the browser skips, as one far off the screen, gives nothing.
+      if (display === "none" || (display && !simple && (style.contentVisibility || "visible") !== "visible" && (display !== "inline" || tag === "fieldset") &&
+          p.innerText === "" && (!kid || (kid.checkVisibility && !kid.checkVisibility({ contentVisibilityAuto: true }))))) return;
+      var block = display && display !== "contents" && (simple ? !display.startsWith("inline") :
+        style.visibility === "visible" && ((tag === "p" && !shadow) || (tag === "select" ? !held && kid : readBlock(node, display))));
+      var lines = block ? tag === "p" && !shadow ? 2 : 1 : 0;
+      if (block || display.startsWith("table-")) edge(lines);
+      if (!simple && !held && kids.length && (block || node === root) && display &&
+          !secretsIn(node).length && p.getClientRects().length && typeof p.innerText === "string") { if (p.innerText) put(p.innerText); }
+      else each(kids);
+      if (block || display.startsWith("table-")) edge(lines);
+      // A cell ends in a tab and a row in a line, but for the last one.
+      var more = p.nextElementSibling || (display === "table-row" && p.parentElement && p.parentElement.nextElementSibling);
+      if (simple || !more || node === root) return;
+      if (display === "table-row") { if (shadow) edge(1); else put("\n"); }
+      if (display === "table-cell") { put(shadow ? " " : "\t"); fresh = true; }
     }
-    walk(node);
-    return parts.join("");
+    try { walk(root); } catch (e) {
+      // Read the page by white space and blocks alone, with the same secret rule, and
+      // leave out a node that fails here too.
+      out = "";
+      edge(breaks = 0);
+      simple = true;
+      each([root]);
+    }
+    return out;
   }
 
   // The root's text, then the text of every open shadow root and same-origin
@@ -1023,7 +1108,7 @@
   // App recipes (`browser_harness/recipes.py`). An embedded document takes input with
   // no top-document event, and a custom element with no readable shadow root may hide
   // one, so neither counts as part of the matched element.
-  var RC_EMB = /^(IFRAME|FRAME|OBJECT|EMBED)$/;
+  var RC_EMB = /^(IFRAME|FRAME|OBJECT|EMBED)$/i;
   // `browser_sites.url_matches` for one entry: the exact origin (https, host, no
   // port), no escaped separator, and the path glob (`*`: any run) matched linearly.
   function rcSite(site) {
@@ -1033,7 +1118,6 @@
     for (var k = 1; k < c.length; k++) if ((n = p.indexOf(c[k], n)) < 0) return false; else n += c[k].length;
     return p.length - t.length >= n && p.slice(p.length - t.length) === t;
   }
-  function rcNo(code) { return { ok: false, code: code }; }
   function rcOk(el, n) {
     if (!n || RC_EMB.test(n.tagName) || (n !== el && /-/.test(n.tagName || "") && !n.shadowRoot)) return false;
     // Up the composed tree: a shadow root's parent is its host.
@@ -1047,21 +1131,21 @@
   // so nothing moved under the point takes the click; the event is untrusted.
   function rcFind(sel, click, site, sites) {
     var el;
-    if (probeSelectorBlocked(sel)) return rcNo("bad_selector");
-    try { el = document.querySelector(String(sel)); } catch (e) { return rcNo("bad_selector"); }
-    if (!el) return rcNo("not_found");
-    if (inputType(el) === "password") return rcNo("password_field");
-    if (RC_EMB.test(el.tagName)) return rcNo("covered");
+    if (probeSelectorBlocked(sel)) return refuse("bad_selector");
+    try { el = document.querySelector(String(sel)); } catch (e) { return refuse("bad_selector"); }
+    if (!el) return refuse("not_found");
+    if (inputType(el) === "password") return refuse("password_field");
+    if (RC_EMB.test(el.tagName)) return refuse("covered");
     var r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-    if (!visible(el) || !(r.width > 0 && r.height > 0) || x < 0 || y < 0 || x > innerWidth || y > innerHeight) return rcNo("hidden");
+    if (!visible(el) || !(r.width > 0 && r.height > 0) || x < 0 || y < 0 || x > innerWidth || y > innerHeight) return refuse("hidden");
     var hit = document.elementFromPoint(x, y), d;
     // A root that cannot hit-test makes the hit unknown: refused below.
     while (hit && (d = hit.shadowRoot) && (d = d.elementFromPoint ? d.elementFromPoint(x, y) : null) !== hit) hit = d;
-    if (!rcOk(el, hit)) return rcNo("covered");
+    if (!rcOk(el, hit)) return refuse("covered");
     if (click) {
       // The recipe's site and the session's sites, judged in this same call, so a page
       // that moved after the gateway's checks gets no click.
-      if (!rcSite(site) || !(sites || []).some(rcSite)) return rcNo("wrong_site");
+      if (!rcSite(site) || !(sites || []).some(rcSite)) return refuse("wrong_site");
       el.click();
     }
     return { ok: true, x: x, y: y };
@@ -1077,9 +1161,10 @@
       window.__kcFrameSlots = slots;
       var out = [];
       function emit(el, depth) {
-        var role = roleFor(el);
+        var role = roleFor(el), control = interactive(el, role);
+        if (!control && role !== "heading") return depth;
         var name = accName(el);
-        if (interactive(el, role)) {
+        if (control) {
           var st = stateOf(el, role);
           var why = st.password ? unaskable(el) : "";
           // A text box something lies over (a cookie or consent dialog) keeps its
@@ -1099,21 +1184,17 @@
           out.push({ depth: depth, role: role || "generic", name: name, ref: assignRef(el), state: st });
           return depth + 1;
         }
-        if (role === "heading" && name) {
-          out.push({ depth: depth, role: "heading", name: name });
-          return depth + 1;
-        }
+        if (name) out.push({ depth: depth++, role: "heading", name: name });
         return depth;
       }
       var truncated = false;
       function walk(root, depth, frames) {
-        var kids = root.children || [];
+        var kids = plain(root).children || [];
         for (var i = 0; i < kids.length; i++) {
           if (out.length >= limit) { truncated = true; return; }
           var el = kids[i];
-          if (!el || el.nodeType !== 1) continue;
-          var tag = el.tagName.toLowerCase();
-          if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template" || tag === "head") continue;
+          var tag = tagOf(el);
+          if (["script", "style", "noscript", "template", "head"].includes(tag)) continue;
           // A `display: contents` wrapper draws no box of its own (0 x 0, no
           // offsetParent), but its children do: walk through it, emitting nothing
           // for it, and let each child judge its own visibility. A login form
@@ -1121,17 +1202,20 @@
           var cs = window.getComputedStyle(el);
           if (cs && cs.display === "contents") {
             walk(el, depth, frames);
-            if (el.shadowRoot) walk(el.shadowRoot, depth, frames);
             continue;
           }
           if (!visible(el)) {
-            if (drawsChildren(el, cs)) {
-              walk(el, depth, frames);
-              if (el.shadowRoot) walk(el.shadowRoot, depth, frames);
-            }
+            if (drawsChildren(el, cs)) walk(el, depth, frames);
             continue;
           }
           if (isFrame(el)) {
+            // A frame inside a secret field is part of its value, whatever its origin: it
+            // is one line with no name, and nothing of it is read. A click on its ref puts
+            // the caret in it, and `type` then goes there.
+            if (insideSecretEditable(el)) {
+              out.push({ depth: depth, role: "iframe", name: "", ref: assignRef(el) });
+              continue;
+            }
             var title = (el.getAttribute("title") || el.getAttribute("name") || "").trim().slice(0, NAME_CAP);
             var inner = frameDoc(el);
             if (inner && inner.body && frames < 8) {
@@ -1143,17 +1227,18 @@
             }
             continue;
           }
-          var next = emit(el, depth);
-          walk(el, next, frames);
-          if (el.shadowRoot) walk(el.shadowRoot, next, frames);
+          walk(el, emit(el, depth), frames);
         }
+        var shadow = plain(root).shadowRoot;
+        if (shadow) walk(shadow, depth, frames);
       }
+      var result = { url: location.href, title: document.title, nodes: out };
       try {
         walk(document.body || document.documentElement, 0, 0);
       } catch (e) {
-        return { url: location.href, title: document.title, nodes: out, error: String(e && e.message) };
+        result.error = String(e && e.message);
+        return result;
       }
-      var result = { url: location.href, title: document.title, nodes: out };
       if (truncated) result.error = "page has more than " + limit + " elements; the outline stops there";
       return result;
     },
@@ -1165,7 +1250,7 @@
       var root = null;
       if (ref) {
         root = lookup(ref);
-        if (!root) return { ok: false, code: "ref_stale" };
+        if (!root) return refuse("ref_stale");
       }
       if (!root) root = document.body || document.documentElement;
       var read = readText(root);
@@ -1180,12 +1265,12 @@
     // Scroll a ref into view (unless `scroll` is false) and return its centre in CSS pixels.
     resolve: function (ref, scroll) {
       var el = lookup(ref);
-      if (!el) return { ok: false, code: "ref_stale" };
+      if (!el) return refuse("ref_stale");
       if (scroll !== false) {
         try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
       }
       var r = el.getBoundingClientRect();
-      if (!r || (r.width === 0 && r.height === 0)) return { ok: false, code: "ref_stale" };
+      if (!r || (r.width === 0 && r.height === 0)) return refuse("ref_stale");
       var off = docOffset(el);
       return {
         ok: true,
@@ -1193,7 +1278,7 @@
         y: off[1] + r.top + r.height / 2,
         w: r.width,
         h: r.height,
-        tag: (el.tagName || "").toLowerCase(),
+        tag: tagOf(el),
         password: inputType(el) === "password"
       };
     },
@@ -1201,15 +1286,15 @@
     // Focus a ref and report whether focus actually landed and what it is.
     focus: function (ref) {
       var el = lookup(ref);
-      if (!el) return { ok: false, code: "ref_stale" };
-      if (inputType(el) === "password") return { ok: false, code: "password_field" };
-      if (asked(el)) return { ok: false, code: "asked_field" };
+      if (!el) return refuse("ref_stale");
+      if (inputType(el) === "password") return refuse("password_field");
+      if (asked(el)) return refuse("asked_field");
       try { el.focus(); } catch (e) {}
       var active = deepActive();
       return {
         ok: true,
         focused: active === el,
-        activeTag: (active && active.tagName || "").toLowerCase(),
+        activeTag: tagOf(active),
         disabled: !!el.disabled,
         readOnly: !!el.readOnly
       };
@@ -1223,14 +1308,14 @@
       // focused inside it.
       if (!active || active === document.body || frameDoc(active)) return { focused: false, password: false, asked: false, tag: "", hasFocus: hasFocus };
       // A cross-origin frame this page cannot see into (the gateway asks it).
-      if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, tag: "iframe", hasFocus: hasFocus };
+      if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, secretish: insideSecretEditable(active), tag: "iframe", hasFocus: hasFocus };
       // A rich editor's own selection: `type` clears a non-empty one with a Delete
       // first, since some editors (Word on the web) keep only as many inserted
       // characters as the selection held. Text fields (input, textarea) replace
       // their selection on insert, so they never need it.
       var s = active.isContentEditable && active.ownerDocument.getSelection();
       // Each read once: the walker rides every page call as one IPC line.
-      var pw = inputType(active) === "password", sec = secretish(active);
+      var pw = inputType(active) === "password", sec = secretish(active) || insideSecretEditable(active);
       return {
         focused: true,
         password: pw,
@@ -1243,7 +1328,7 @@
         // what the agent types there.
         secretish: sec,
         selected: !!s && !s.isCollapsed && active.contains(s.anchorNode),
-        tag: (active.tagName || "").toLowerCase(),
+        tag: tagOf(active),
         hasFocus: hasFocus
       };
     },
@@ -1256,9 +1341,9 @@
     // the plain text still has to be typed.
     paste: function (ref, html, text) {
       var el = ref ? lookup(ref) : deepActive();
-      if (!el) return { ok: false, code: "ref_stale" };
+      if (!el) return refuse("ref_stale");
       // A cross-origin frame's field is reached through its frame ref, never its <iframe>.
-      if (isFrame(el)) return { ok: false, code: "focus_in_frame" };
+      if (isFrame(el)) return refuse("focus_in_frame");
       var data = new DataTransfer();
       if (html) data.setData("text/html", html);
       data.setData("text/plain", text);
@@ -1268,8 +1353,8 @@
 
     selectOption: function (ref, values) {
       var el = lookup(ref);
-      if (!el) return { ok: false, code: "ref_stale" };
-      if ((el.tagName || "").toLowerCase() !== "select") return { ok: false, code: "not_select" };
+      if (!el) return refuse("ref_stale");
+      if (tagOf(el) !== "select") return refuse("not_select");
       var set = {};
       for (var i = 0; i < values.length; i++) set[values[i]] = true;
       var selected = [];
@@ -1294,7 +1379,7 @@
         : disabledEl(el) ? "disabled"
         : !visible(el) ? "not_visible" : "";
       if (node) return code ? null : el;
-      return code ? { ok: false, code: code }
+      return code ? refuse(code)
         : {
           ok: true,
           multiple: !!el.multiple,
@@ -1303,16 +1388,15 @@
     },
 
     textPresent: function (text) {
-      var b = document.body;
-      return !!(b && (b.innerText || "").indexOf(text) !== -1);
+      return openText(document.body, "innerText").indexOf(text) !== -1;
     },
 
     // The element drawn at viewport point (x, y) of the top document, through open
     // shadow roots (an iframe answers as itself), with a ref the other methods take,
-    // its box and its name. The name is its drawn text (`drawnText`: no form field,
-    // secret-named element, hidden or aria-hidden node, or script), else its own
-    // aria-label, title, alt or placeholder; never another element's text. A
-    // protected field, or a point inside one, answers `password_field` and no ref.
+    // its box and its name: its drawn text (`drawnText`: no form field, secret field's
+    // text, hidden or aria-hidden node, or script), else its own aria-label, title, alt
+    // or placeholder. A field with a secret name, or a point inside one, answers
+    // `password_field` and no ref; any other element answers, whatever it is called.
     pick: function (x, y) {
       var el = document.elementFromPoint(x, y), guard = 0;
       while (el && el.shadowRoot && guard++ < 16) {
@@ -1320,16 +1404,16 @@
         if (!inner || inner === el) break;
         el = inner;
       }
-      if (!el || el === document.documentElement) return { ok: false, code: "nothing_there" };
-      if (secretish(el) || insideSecretEditable(el)) return { ok: false, code: "password_field" };
+      if (!el || el === document.documentElement) return refuse("nothing_there");
+      if (insideSecretEditable(el)) return refuse("password_field");
       var text = drawnText(el, 0).replace(/\s+/g, " ").trim();
       var attrs = ["aria-label", "title", "alt", "placeholder"];
-      for (var i = 0; !text && i < attrs.length; i++) text = String(el.getAttribute(attrs[i]) || "").trim();
-      var r = el.getBoundingClientRect();
+      for (var i = 0; !text && i < attrs.length; i++) text = String(attrOf(el, attrs[i]) || "").trim();
+      var r = plain(el).getBoundingClientRect();
       return {
         ok: true,
         ref: assignRef(el),
-        tag: (el.tagName || "").toLowerCase(),
+        tag: tagOf(el),
         // Over the cap it is withheld whole: a cut could leave half a credential the
         // gateway's redaction does not recognise. The gateway cuts after redacting.
         text: text.length > PICK_TEXT_CAP ? "" : text,
@@ -1362,7 +1446,7 @@
             // A shadow root's own text child has no parent element: only an
             // element parent can be one of the excluded tags.
             var searchable = textNodeShown(node) && !insideSecretEditable(node) &&
-              !(parent && parent.closest("script,style,noscript,template,input,textarea,select"));
+              !(parent && plain(parent).closest("script,style,noscript,template,input,textarea,select"));
             for (var at = searchable ? value.indexOf(want) : -1; at !== -1 && boxes.length < cap;
               at = value.indexOf(want, at + want.length)) {
               var range = document.createRange();
@@ -1394,7 +1478,7 @@
     },
 
     back: function () {
-      if (window.history.length <= 1) return { ok: false, code: "no_history" };
+      if (window.history.length <= 1) return refuse("no_history");
       window.history.back();
       return { ok: true };
     },
@@ -1409,51 +1493,27 @@
     // the top document, open shadow roots included (an ask may bind a field in
     // one): the agent's `screenshot` is refused while this is not 0.
     askedValues: function () {
-      var n = 0;
-      function walkRoot(root, d) {
-        var found = root.querySelectorAll("[data-kc-asked]");
-        for (var i = 0; i < found.length; i++) if (found[i].value) n++;
-        var all = root.querySelectorAll("*");
-        for (var j = 0; j < all.length; j++) {
-          var inner = frameDoc(all[j]);
-          if (!all[j].shadowRoot && !inner) continue;
-          // Too deep to look: count it, so the screenshot is refused, not let through.
-          if (d >= 8) { n++; return; }
-          if (all[j].shadowRoot) walkRoot(all[j].shadowRoot, d + 1);
-          if (inner) walkRoot(inner, d + 1);
-        }
-      }
-      walkRoot(document, 0);
-      return n;
+      return countFields("[data-kc-asked]", function (el) { return !!el.value; });
     },
 
     // How many filled fields `secretish` names hold a value the pixels would show:
     // an OTP, card code or token typed into a text field during a takeover, which
     // carries no quick-ask marker. A password input is left out (it renders as
-    // dots) and so is `type=hidden` (it never renders). Open shadow roots and
-    // same-origin frames are walked as `askedValues` walks them, and too deep to
-    // look counts as one. The agent's `screenshot` is refused while this is not 0.
+    // dots) and so is `type=hidden` (it never renders). `countFields` walks the
+    // same roots as for `askedValues`. The agent's `screenshot` is refused while
+    // this is not 0.
     secretValues: function () {
-      var n = 0;
-      function walkRoot(root, d) {
-        var found = root.querySelectorAll("input, textarea");
-        for (var i = 0; i < found.length; i++) {
-          var el = found[i];
-          var type = inputType(el);
-          if (type === "password" || type === "hidden") continue;
-          if (secretish(el) && !!el.value) n++;
-        }
-        var all = root.querySelectorAll("*");
-        for (var j = 0; j < all.length; j++) {
-          var inner = frameDoc(all[j]);
-          if (!all[j].shadowRoot && !inner) continue;
-          if (d >= 8) { n++; return; }
-          if (all[j].shadowRoot) walkRoot(all[j].shadowRoot, d + 1);
-          if (inner) walkRoot(inner, d + 1);
-        }
-      }
-      walkRoot(document, 0);
-      return n;
+      return countFields(HOLDS_VALUE, function (el) {
+        var type = inputType(el);
+        return heldFrame(el) || type !== "password" && type !== "hidden" && secretField(el) && !!el.value;
+      });
+    },
+
+    // The frames a secret field holds, for the replay mask (`screencast.mask_rule`).
+    heldFrames: function () {
+      var held = [];
+      countFields("iframe,frame", function (el) { if (heldFrame(el)) held.push(el); });
+      return held;
     },
 
     // How many frames in the top document (open shadow roots and same-origin
@@ -1482,30 +1542,10 @@
     // code, a token), whose value the outline also withholds. The decision hooks
     // send no screenshot while this is not 0.
     passwordBoxes: function () {
-      var n = 0;
-      function walkRoot(root, d) {
-        var found = root.querySelectorAll("input, textarea");
-        for (var i = 0; i < found.length; i++) {
-          var el = found[i];
-          var guarded = inputType(el) === "password" || (secretish(el) && !!el.value);
-          if (!guarded) continue;
-          var b = el.getBoundingClientRect();
-          if (b.width > 0 && b.height > 0) n++;
-        }
-        if (d >= 8) return;
-        var all = root.querySelectorAll("*");
-        for (var j = 0; j < all.length; j++) {
-          if (all[j].shadowRoot) walkRoot(all[j].shadowRoot, d + 1);
-          var tag = (all[j].tagName || "").toLowerCase();
-          if (tag === "iframe" || tag === "frame") {
-            var inner = null;
-            try { inner = all[j].contentDocument; } catch (e) { inner = null; }
-            if (inner) walkRoot(inner, d + 1);
-          }
-        }
-      }
-      walkRoot(document, 0);
-      return n;
+      return countFields(HOLDS_VALUE, function (el) {
+        var b = el.getBoundingClientRect();
+        return (heldFrame(el) || inputType(el) === "password" || (secretField(el) && !!el.value)) && b.width > 0 && b.height > 0;
+      });
     },
 
     // Whether an agent selector is refused because it could probe a filled secret
@@ -1528,16 +1568,16 @@
     // page rejects answers {ok:false}.
     cells: function (selector) {
       var found;
-      if (probeSelectorBlocked(selector)) return { ok: false, code: "bad_selector" };
-      try { found = document.querySelectorAll(String(selector)); } catch (e) { return { ok: false, code: "bad_selector" }; }
+      if (probeSelectorBlocked(selector)) return refuse("bad_selector");
+      try { found = document.querySelectorAll(String(selector)); } catch (e) { return refuse("bad_selector"); }
       var out = [];
       for (var i = 0; i < found.length && out.length < 400; i++) {
         var el = found[i];
-        var tag = (el.tagName || "").toLowerCase();
+        var tag = tagOf(el);
         if (tag === "input" || tag === "textarea" || tag === "select") continue;
         if (!visible(el)) continue;
-        var b = el.getBoundingClientRect();
-        out.push({ t: (el.textContent || "").trim().slice(0, 40), x: b.left + b.width / 2, y: b.top + b.height / 2 });
+        var b = plain(el).getBoundingClientRect();
+        out.push({ t: openText(el).trim().slice(0, 40), x: b.left + b.width / 2, y: b.top + b.height / 2 });
       }
       return { ok: true, cells: out };
     },
@@ -1582,7 +1622,7 @@
           var el = found[i], role = tableRole(el);
           if (!role || disabledEl(el) || !shown(el)) continue;
           if (role === "gridcell" && el.querySelector("button,[role=\"button\"]")) continue;
-          if (!inViewport(el.getBoundingClientRect())) continue;
+          if (!inViewport(plain(el).getBoundingClientRect())) continue;
           if (rows.length >= TABLE_CAP) { omitted++; continue; }
           var row = tableRow(el, role);
           rows.push(row);
@@ -1607,7 +1647,7 @@
         semantic.push(read);
       }
       if (opts.until) {
-        out.until = (document.body && (document.body.innerText || "").indexOf(String(opts.until)) !== -1) || false;
+        out.until = api.textPresent(String(opts.until));
       }
       out.fp = hash(JSON.stringify([out.url, out.scroll.y, semantic]));
       return out;
@@ -1619,20 +1659,20 @@
     // select still offers the option. Answers its centre, or why not.
     check: function (ref, kind, guard, optionIndex) {
       var el = lookup(ref);
-      if (!el) return { ok: false, code: "gone" };
+      if (!el) return refuse("gone");
       var role = tableRole(el);
-      if (guard && guardOf(el, role) !== guard) return { ok: false, code: "stale" };
-      if (disabledEl(el) || !shown(el)) return { ok: false, code: "disabled" };
-      if (kind === "type" && (secretish(el) || inputType(el) === "password")) return { ok: false, code: "password_field" };
-      if (kind === "type" && !editable(el, role)) return { ok: false, code: "readonly" };
-      var r = el.getBoundingClientRect();
-      if (!inViewport(r)) return { ok: false, code: "offscreen" };
+      if (guard && guardOf(el, role) !== guard) return refuse("stale");
+      if (disabledEl(el) || !shown(el)) return refuse("disabled");
+      if (kind === "type" && secretish(el)) return refuse("password_field");
+      if (kind === "type" && !editable(el, role)) return refuse("readonly");
+      var r = plain(el).getBoundingClientRect();
+      if (!inViewport(r)) return refuse("offscreen");
       var x = r.left + r.width / 2, y = r.top + r.height / 2;
       var hit = document.elementFromPoint(x, y);
-      if (!hit || !(el === hit || el.contains(hit))) return { ok: false, code: "covered" };
+      if (!hit || !(el === hit || plain(el).contains(hit))) return refuse("covered");
       if (kind === "select") {
         var opt = el.options && el.options[optionIndex];
-        if (!opt || opt.disabled) return { ok: false, code: "stale" };
+        if (!opt || opt.disabled) return refuse("stale");
         return { ok: true, value: opt.value };
       }
       return { ok: true, x: x, y: y };
@@ -1641,8 +1681,8 @@
     // Focus a field and select its whole text, so the next typed text replaces it.
     selectText: function (ref) {
       var el = lookup(ref);
-      if (!el) return { ok: false, code: "gone" };
-      if (inputType(el) === "password" || secretish(el)) return { ok: false, code: "password_field" };
+      if (!el) return refuse("gone");
+      if (secretish(el)) return refuse("password_field");
       try { el.focus(); } catch (e) {}
       try {
         if (typeof el.select === "function") el.select();
@@ -1696,9 +1736,7 @@
       // Roles whose element shows its value as its own text, as any token of `role`.
       var FIELD_ROLES = ["textbox", "searchbox", "combobox", "spinbutton", "slider"];
       function fieldRole(n) {
-        var tokens = spaceWords(explicitRole(n));
-        for (var i = 0; i < tokens.length; i++) if (FIELD_ROLES.indexOf(tokens[i]) !== -1) return true;
-        return false;
+        return roleTokens(n).some(function (r) { return FIELD_ROLES.includes(r); });
       }
       // Elements looked through in shadow roots, for the whole glance: a page past
       // it has its remaining shadow hosts counted as fields. Each host is looked
@@ -1715,8 +1753,8 @@
       // role, or a shadow host whose open root holds one. What a field holds is a
       // value whatever its name says, so nothing inside one is ever read.
       function fieldish(n, depth) {
-        var tag = n.tagName.toLowerCase();
-        if (tag === "input") return ["button", "submit", "reset", "image"].indexOf(inputType(n)) === -1;
+        var tag = tagOf(n);
+        if (tag === "input") return !["button", "submit", "reset", "image"].includes(inputType(n));
         if (tag === "textarea" || tag === "select" || n.isContentEditable) return true;
         if (fieldRole(n)) return true;
         if (!n.shadowRoot) return false;
@@ -1730,13 +1768,13 @@
         return holds;
       }
       function skipped(n) {
-        return !!NOT_TEXT[n.tagName.toLowerCase()] || fieldish(n, 0);
+        return !!NOT_TEXT[tagOf(n)] || fieldish(n, 0);
       }
       // Whether *n*, or an element it sits in, is a field or not text: its text and
       // its attributes are then part of that field's value, and no name is read
       // from it. Checked before any name is read.
       function inField(n) {
-        for (var up = n; up; up = up.parentElement) if (skipped(up)) return true;
+        for (var up = n; up; up = plain(up).parentElement) if (skipped(up)) return true;
         return false;
       }
       // Whether the page starts a new line at element *n*, whose computed display is
@@ -1744,7 +1782,7 @@
       // element with no computed display), and flex and grid items, which sit side
       // by side, carry on the line.
       function newLine(n, display) {
-        if (n.tagName.toLowerCase() === "br") return true;
+        if (tagOf(n) === "br") return true;
         if (!display || display.indexOf("inline") === 0 || display.indexOf("ruby") === 0 || display === "contents") return false;
         var around = n.parentElement ? getComputedStyle(n.parentElement).display : "";
         return around.indexOf("flex") === -1 && around.indexOf("grid") === -1;
@@ -1775,7 +1813,7 @@
           ink = inks.pop();
           if (n === LINE_END) { gap = true; continue; }
           if (n.nodeType === 3) {
-            if (!ink) continue;
+            if (!ink || insideSecretEditable(n)) continue;
             length += n.nodeValue.length;
             if (length > cap * 4) return null;
             text += (gap ? " " : "") + n.nodeValue;
@@ -1818,7 +1856,7 @@
           if (l) return l;
         }
         if (!isField) {
-          var own = ownText(el, GLANCE_NAME_CAP) || clip(el.getAttribute("alt") || el.getAttribute("value"), GLANCE_NAME_CAP);
+          var own = ownText(el, GLANCE_NAME_CAP) || clip(el.getAttribute("alt") || valueName(el), GLANCE_NAME_CAP);
           if (own) return own;
         }
         return clip(el.getAttribute("placeholder") || el.getAttribute("title") ||
@@ -1835,12 +1873,12 @@
         if (inField(el.parentElement)) continue;
         // A field is named by its labels only: its own text would be its value.
         var isField = fieldish(el, 0);
-        if (isField && secretish(el)) continue;
+        if (insideSecretEditable(el)) continue;
         out.controls.push((role || "generic") + "|" + (clip(nameOf(el, isField), GLANCE_NAME_CAP) || ""));
       }
       var found = document.querySelectorAll("dialog[open],[role=\"dialog\"],[role=\"alertdialog\"]");
       for (var d = 0; d < found.length; d++) {
-        if (!shown(found[d]) || inField(found[d].parentElement)) continue;
+        if (!shown(found[d]) || inField(found[d].parentElement) || insideSecretEditable(found[d])) continue;
         if (out.dialogs.length >= GLANCE_LIST_CAP) { out.capped.dialogs = true; break; }
         var head = found[d].querySelector("h1,h2,h3,[role=\"heading\"]");
         out.dialogs.push(idsText(found[d], "aria-labelledby") ||
@@ -1888,7 +1926,7 @@
     media: function (action, value) {
       var pick = mainMedia(false);
       var ends = mediaEnds(pick);
-      if (!pick) return { ok: false, code: "no_media" };
+      if (!pick) return refuse("no_media");
       var num = typeof value === "number" && isFinite(value) ? value : null;
       if (action === "play") {
         try {
@@ -1898,20 +1936,20 @@
       } else if (action === "pause") {
         pick.pause();
       } else if (action === "seek") {
-        if (num === null || num < 0) return { ok: false, code: "bad_value" };
+        if (num === null || num < 0) return refuse("bad_value");
         pick.currentTime = num;
       } else if (action === "volume") {
-        if (num === null || num < 0 || num > 1) return { ok: false, code: "bad_value" };
+        if (num === null || num < 0 || num > 1) return refuse("bad_value");
         pick.volume = num;
         if (num > 0) pick.muted = false;
       } else if (action !== "state") {
-        return { ok: false, code: "bad_action" };
+        return refuse("bad_action");
       }
       settleEnds(ends, mainMedia(true));
       var r = pick.getBoundingClientRect();
       return {
         ok: true,
-        kind: pick.tagName.toLowerCase(),
+        kind: tagOf(pick),
         paused: !!pick.paused,
         // An ending the tab counted (`mediaEnds`) and nothing played since: also
         // after the site took the source away, never for one still in its grace.
@@ -1927,5 +1965,9 @@
       };
     }
   };
+  Object.keys(api).forEach(function (name) {
+    var run = api[name];
+    api[name] = function () { pointers = null; return run.apply(api, arguments); };
+  });
   return api;
 })()

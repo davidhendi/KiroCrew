@@ -165,14 +165,29 @@ _URL_MAX = 4096
 _SleepFn = Callable[[float], Awaitable[None]]
 
 
+#: Characters a JavaScript statement cannot end with, or ends with for sure, and those a
+#: new one cannot start with: a line end after or before one of them adds no semicolon.
+_OPEN_ENDS = "{;,(&|?:="
+_CLOSERS = "})?:&|."
+
+
 def _load_walker() -> str:
-    """The walker as one JavaScript expression, without its comment lines or indents.
+    """The walker as one JavaScript expression, without its comment lines or indents, and
+    without the line ends that mean nothing (:data:`_OPEN_ENDS`, :data:`_CLOSERS`).
 
     Every page call resends it as ONE line to the Harness daemon, which reads at most
-    64 KiB per line (``test_browser_walker_ipc_line.py`` pins the margin).
+    64 KiB per line (``test_browser_walker_ipc_line.py`` pins the margin); a line end
+    costs two bytes there.
     """
     lines = (line.strip() for line in WALKER_PATH.read_text(encoding="utf-8").splitlines())
-    return "\n".join(line for line in lines if line and not line.startswith("//"))
+    source, last = "", "{"
+    for line in lines:
+        if line and not line.startswith("//"):
+            # A line that can end in a comment keeps its line end.
+            joined = "//" not in last and (last[-1] in _OPEN_ENDS or line[0] in _CLOSERS)
+            source += line if joined else "\n" + line
+            last = line
+    return source
 
 
 # Read once per process: the file ships in the package and never changes at runtime.
@@ -564,7 +579,14 @@ async def _page(ctx: OpContext, method: str, *args: Any, frame_refs: bool = True
     value = await ctx.helper(helper, expression=_walker_expression(method, *args))
     if method == "activeField" and isinstance(value, dict) and value.get("frame"):
         frames = ctx.frames()
-        inner = await frames.focused() if frames is not None else None
+        inner = (
+            await frames.focused(lambda url: _frame_url_allowed(ctx, url))
+            if frames is not None
+            else None
+        )
+        # The page around a frame inside a secret field says so; the frame cannot.
+        if inner is not None and value.get("secretish"):
+            inner = {**inner, "secretish": True, "secret": True}
         # Focus is inside a cross-origin frame: judge the field there, or nothing.
         value = inner if inner is not None else {**value, "unreadable": True}
     return value

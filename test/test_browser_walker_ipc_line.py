@@ -55,6 +55,18 @@ def test_dropping_comment_lines_and_indents_cannot_change_the_walker() -> None:
         assert line.count("`") % 2 == 0, f"snapshot_walker.js:{number}: multi-line template"
         assert not line.endswith("\\"), f"snapshot_walker.js:{number}: string continued by \\"
         assert "/*" not in line or "*/" in line, f"snapshot_walker.js:{number}: block comment"
+    # Joining keeps every character but the line ends, and only where one means nothing,
+    # so never after a line with a comment or after one that could end a statement.
+    kept = [line.strip() for line in walker.splitlines()]
+    kept = [line for line in kept if line and not line.startswith("//")]
+    assert "".join(kept) == ops.WALKER_SOURCE.replace("\n", "")
+    at = 0
+    for line, following in zip(kept, kept[1:]):
+        at += len(line)
+        if ops.WALKER_SOURCE[at] == "\n":
+            at += 1
+        else:
+            assert "//" not in line and (line[-1] in "{;,(&|?:=" or following[0] in "})?:&|."), line
     assert not any(
         line.startswith(("//", " ", "\t")) or not line for line in ops.WALKER_SOURCE.split("\n")
     )

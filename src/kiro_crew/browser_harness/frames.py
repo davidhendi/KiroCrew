@@ -483,14 +483,16 @@ class FrameOps:
             nodes.append(n)
         return tag, url, nodes
 
-    async def focused(self) -> dict[str, Any] | None:
+    async def focused(self, url_allowed: Callable[[str], Awaitable[bool]]) -> dict[str, Any] | None:
         """The focused field inside the child frame that holds focus, or ``None``.
 
         WHICH frame holds focus is read from the browser, not from any frame's
         script: the top document's ``activeElement`` in an isolated world (page
         script cannot patch it there), then ``DOM.describeNode`` for its frame id.
         Only that frame is asked what its field is; ``None`` when it is not one
-        we read (a child session, or a same-process frame :meth:`adopt` took).
+        we read (a child session, or a same-process frame :meth:`adopt` took). A
+        same-process frame the outline left out, as one inside a secret field, is
+        adopted here once its URL passes *url_allowed*.
         """
         try:
             tree = await self._send("Page.getFrameTree", {}, self.top)
@@ -516,6 +518,9 @@ class FrameOps:
             finally:
                 await self._send("Runtime.releaseObject", {"objectId": obj}, self.top)
             frame_id = str((desc.get("node") or {}).get("frameId") or "")
+            if frame_id and not self.registry.session_of(frame_id):
+                if await url_allowed(await self.url(frame_id)):
+                    await self.adopt(frame_id)
             where = await self.where(frame_id) if frame_id else None
             if where is None:
                 return None

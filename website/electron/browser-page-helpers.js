@@ -48,9 +48,94 @@ const PAGE_HELPERS_SOURCE = `
     return true;
   }
 
+  // A control of a form can hide the form's own member of the same name, so what decides
+  // about a secret is read from the element's own class.
+  function own(el, key) { return Reflect.get(Element.prototype, key, el); }
+  function attr(el, name) { return Element.prototype.getAttribute.call(el, name); }
+
+  var FIELD_ROLES = ["textbox", "searchbox", "spinbutton", "combobox"];
+  function roleTokens(el) { return String(attr(el, "role") || "").toLowerCase().split(/\\s+/).filter(Boolean); }
+  // The role in use: \`role\` can list several, and the first one known counts.
   function explicitRole(el) {
-    var r = el.getAttribute && el.getAttribute("role");
-    return r ? r.trim().toLowerCase() : "";
+    var roles = roleTokens(el);
+    return roles.filter(function (r) { return r === "heading" || INTERACTIVE_ROLES[r] || FIELD_ROLES.indexOf(r) !== -1; })[0] || roles[0] || "";
+  }
+
+  // What a secret field holds is no name. The rule is the page walker's
+  // (snapshot_walker.js), and the word list is kept equal by a test: read as written,
+  // and with camelCase split into words. Of its \`autocomplete\` tokens only cc-csc has no
+  // word of the list in it.
+  var SECRET_NAME_RE = /(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)/i;
+  function tagOf(el) { return String(own(el, "tagName")).toLowerCase(); }
+  function inputType(el) { return tagOf(el) === "input" ? String(attr(el, "type") || "text").toLowerCase() : ""; }
+  function secretish(el) {
+    if (inputType(el) === "password" || attr(el, "data-kc-asked") !== null) return true;
+    if (String(attr(el, "autocomplete") || "").toLowerCase().split(/\\s+/).indexOf("cc-csc") !== -1) return true;
+    var named = ["name", "id", "autocomplete"].map(function (a) { return attr(el, a) || ""; }).join("|");
+    return SECRET_NAME_RE.test(named) ||
+      SECRET_NAME_RE.test(named.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2"));
+  }
+  function editingHost(el) { return ["", "true", "plaintext-only"].indexOf(String(attr(el, "contenteditable")).toLowerCase()) !== -1; }
+  // A secret name on what a person types or chooses in: a value field, the host of an
+  // editable region or an editable role.
+  function secretField(el) {
+    if (!secretish(el)) return false;
+    if (attr(el, "data-kc-asked") !== null) return true;
+    var tag = tagOf(el);
+    if (tag === "input") return ["checkbox", "radio", "submit", "button", "reset", "image"].indexOf(inputType(el)) === -1;
+    return tag === "textarea" || tag === "select" || editingHost(el) ||
+      roleTokens(el).some(function (r) { return FIELD_ROLES.indexOf(r) !== -1; });
+  }
+  function chosen(el) { return attr(el, "aria-selected") === "true" || attr(el, "aria-checked") === "true"; }
+  // Whether a combobox lists choices that are not its value: one that is not typed into.
+  function offers(field) {
+    return explicitRole(field) === "combobox" && !editingHost(field);
+  }
+  // The secret field that something pointing at *el* by id is, or sits in, as the walker
+  // reads it: what the field or a part of it owns or has as its active choice, and a choice
+  // taken in a list it owns or controls.
+  function pointingField(el, offered, seen) {
+    if (!attr(el, "id") && !chosen(el)) return null;
+    var root = Node.prototype.getRootNode.call(el), found = null;
+    root.querySelectorAll("[aria-activedescendant],[aria-owns],[aria-controls]").forEach(function (from) {
+      var points = function (name, whole) {
+        return String(attr(from, name) || "").split(/\\s+/).some(function (id) {
+          var to = id && root.getElementById(id);
+          return !!to && (whole ? Node.prototype.contains.call(to, el) : to === el);
+        });
+      };
+      var taken = points("aria-activedescendant") || (chosen(el) && (points("aria-controls", true) || points("aria-owns", true)));
+      if (taken || points("aria-owns")) found = found || secretAround(from, !taken && offered, seen);
+    });
+    return found;
+  }
+  // The outermost secret field that holds *node*, through slots and shadow roots, or by an
+  // id that points at it. A choice that a combobox only offers (*offered*) is the page's
+  // own, as in the walker. *seen*: what already led here by id, without *offered* and with.
+  function secretAround(node, offered, seen) {
+    var found = null, met = (seen = seen || [[], []])[offered ? 1 : 0];
+    if (met.indexOf(node) !== -1) return null;
+    met.push(node);
+    for (var n = node; n; ) {
+      var type = own(n, "nodeType");
+      if (type === 1) {
+        offered = offered || (explicitRole(n) === "option" && !chosen(n));
+        if (secretField(n) && !(offered && offers(n))) found = n;
+        found = pointingField(n, offered, seen) || found;
+      }
+      n = type === 11 ? n.host : (type === 1 ? own(n, "assignedSlot") : n.assignedSlot) || own(n, "parentNode");
+    }
+    return found;
+  }
+  // *el*'s text on one line, as far as a name takes it, without what a secret field in or
+  // around it holds.
+  function openText(el) {
+    if (secretAround(el)) return "";
+    var texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), out = "";
+    while (out.length < CAP + 2 && texts.nextNode()) {
+      if (!secretAround(texts.currentNode)) out = (out + texts.currentNode.nodeValue).replace(/\\s+/g, " ");
+    }
+    return out.trim();
   }
 
   function roleFor(el) {
@@ -88,47 +173,33 @@ const PAGE_HELPERS_SOURCE = `
   }
 
   function labelText(el) {
-    var lb = el.getAttribute && el.getAttribute("aria-labelledby");
+    var around = secretAround(el);
+    // A part of a secret field is part of its value, whatever its own attributes say.
+    if (around && around !== el) return "";
+    var lb = attr(el, "aria-labelledby");
     if (lb) {
       var parts = lb.split(/\\s+/).map(function (id) {
         var n = document.getElementById(id);
-        return n ? (n.textContent || "").trim() : "";
+        return n ? openText(n) : "";
       }).filter(Boolean);
       if (parts.length) return parts.join(" ");
     }
-    var al = el.getAttribute && el.getAttribute("aria-label");
+    var al = attr(el, "aria-label");
     if (al && al.trim()) return al.trim();
-    if (el.id) {
-      var sel = "label[for=\\"" + (window.CSS && CSS.escape ? CSS.escape(el.id) : el.id) + "\\"]";
-      var lab = document.querySelector(sel);
-      if (lab && (lab.textContent || "").trim()) return lab.textContent.trim();
-    }
-    if (el.closest) {
-      var wrap = el.closest("label");
-      if (wrap && (wrap.textContent || "").trim()) return wrap.textContent.trim();
-    }
-    var attrs = ["alt", "title", "placeholder", "value"];
-    var tag = (el.tagName || "").toLowerCase();
-    var itype = tag === "input" ? String(el.getAttribute("type") || "text").toLowerCase() : "";
-    // Never read a secret out of the DOM into the snapshot: the outline goes
-    // straight into the agent's context (and its transcript), so a populated
-    // password/credential field would leak the value verbatim. Drop the value
-    // attribute for those inputs and fall through to label/placeholder instead.
-    var secretish =
-      itype === "password" ||
-      /(^|[^a-z])(password|passwd|pwd|otp|totp|mfa|cvv|cvc|secret|token|apikey)([^a-z]|$)/i.test(
-        (el.getAttribute("name") || "") + " " + (el.getAttribute("id") || "") + " " +
-          (el.getAttribute("autocomplete") || "")
-      );
-    if (secretish) {
-      attrs = ["alt", "title", "placeholder"];
-    }
+    var id = attr(el, "id");
+    var lab = id && document.querySelector("label[for=\\"" + (window.CSS && CSS.escape ? CSS.escape(id) : id) + "\\"]");
+    if (lab && openText(lab)) return openText(lab);
+    var wrap = Element.prototype.closest.call(el, "label");
+    if (wrap && openText(wrap)) return openText(wrap);
+    var attrs = ["alt", "title", "placeholder"];
+    // A secret's \`value\` is no name, whatever element carries it. A pressed input draws
+    // its value as its label, so that one stays.
+    if (!secretish(el) || ["submit", "button", "reset"].indexOf(inputType(el)) !== -1) attrs.push("value");
     for (var i = 0; i < attrs.length; i++) {
-      var v = el.getAttribute && el.getAttribute(attrs[i]);
+      var v = attr(el, attrs[i]);
       if (v && v.trim()) return v.trim();
     }
-    if (secretish) return "";
-    return (el.textContent || "").replace(/\\s+/g, " ").trim();
+    return openText(el);
   }
 
   function accName(el) {
