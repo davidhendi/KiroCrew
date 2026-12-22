@@ -1,5 +1,6 @@
 """Per-test reset of the ``kiro_crew.executors`` path-resolver pool size, the session's
-``subprocess_pool`` executor idle window, and the admin-share fold's own-host answers.
+``subprocess_pool`` executor idle window, the admin-share fold's own-host answers, and
+the last WSL Windows profile listing.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -78,3 +79,24 @@ def _forget_own_share_hosts():
     _forget()
     yield
     _forget()
+
+
+def _forget_wsl_listing() -> None:
+    profiles = sys.modules.get("kiro_crew.security.paths_wsl_profiles")
+    listed = getattr(profiles, "_wsl_listed", None)
+    if listed is not None:
+        listed[0] = None
+
+
+@per_test_guard
+def _forget_the_last_wsl_profile_listing():
+    """Forget the last WSL Windows profile listing before and after each test.
+
+    ``paths_wsl_profiles._wsl_listed`` answers the decisions in the 0.1 s after a listing,
+    so a later test that lists the same folder in that time would read the profiles an
+    earlier test left. Read from ``sys.modules`` so a test that never imports the module
+    pays nothing.
+    """
+    _forget_wsl_listing()
+    yield
+    _forget_wsl_listing()
