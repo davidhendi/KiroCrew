@@ -5,6 +5,7 @@ import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines,
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { i18nT } from '../../i18n/t'
 import { confirmAction } from '../../test/confirmAction'
+import { waitForMenuFocusRestore } from '../../test/focusRestore'
 
 // Spied, not replaced: the tab must hand the sync back exactly when it does not
 // reload, and the real pause/adopt behaviour still runs underneath.
@@ -633,6 +634,7 @@ describe('PortabilityTab chat history', () => {
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name: 'Replace', exact: true }))
     expect(screen.queryByTestId('portability-preview-skills-held')).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('says when the chosen archive has no chats', async () => {
