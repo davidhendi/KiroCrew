@@ -128,6 +128,17 @@ class DBusAuthError(DBusError):
     default_name = "local.AuthError"
 
 
+class _Rejected(DBusAuthError):
+    """The bus answered ``REJECTED``: it does not take us for who we say we are."""
+
+
+class DBusForeignBus(DBusAuthError):
+    """The bus is not this user's and did not let us in: another user owns the socket, or
+    a bus of root's (the system bus) rejected who we are. It says nothing about this
+    user's desktop; a bus of this user's own that refuses is a :class:`DBusAuthError`.
+    """
+
+
 class DBusTimeout(DBusError):
     """The bound passed. The connection stays usable; a late reply is dropped by serial."""
 
@@ -338,21 +349,26 @@ def connect(
         peer = platform_compat.unix_socket_peer_uid(sock)
         if uid is not None and peer is not None and peer not in (uid, 0):
             sock.close()
-            raise DBusAuthError("the D-Bus socket belongs to another user, so it was not used")
+            raise DBusForeignBus("the D-Bus socket belongs to another user, so it was not used")
         reason = refusal(sock) if refusal is not None else ""
         if reason:
             sock.close()
             refused = reason
             continue
-        return DBusConnection.handshake(
-            sock,
-            uid=uid,
-            deadline=deadline,
-            clock=clock,
-            call_timeout=call_timeout,
-            max_message_bytes=max_message_bytes,
-            max_elements=max_elements,
-        )
+        try:
+            return DBusConnection.handshake(
+                sock,
+                uid=uid,
+                deadline=deadline,
+                clock=clock,
+                call_timeout=call_timeout,
+                max_message_bytes=max_message_bytes,
+                max_elements=max_elements,
+            )
+        except _Rejected as exc:
+            if uid is None or peer is None or peer == uid:
+                raise
+            raise DBusForeignBus(str(exc)) from exc
     if refused:
         raise DBusPeerRefused("the D-Bus bus that answered was not used", reason=refused)
     if busy:
@@ -769,5 +785,6 @@ class DBusConnection:
         if not line.startswith(b"OK "):
             word = line.split(b" ", 1)[0].decode("ascii", "replace")
             shown = word if word in _SASL_WORDS else "an unexpected line"
-            raise DBusAuthError(f"the bus refused SASL EXTERNAL authentication ({shown})")
+            kind = _Rejected if word == "REJECTED" else DBusAuthError
+            raise kind(f"the bus refused SASL EXTERNAL authentication ({shown})")
         self._send_all(b"BEGIN\r\n", bound)

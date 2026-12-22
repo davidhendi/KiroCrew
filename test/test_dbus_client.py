@@ -865,8 +865,9 @@ def test_a_send_that_stops_part_way_ends_the_connection(
 class _OneShotBus:
     """A listening unix socket that serves one :class:`FakeBusPeer` connection."""
 
-    def __init__(self, address: str) -> None:
+    def __init__(self, address: str, **peer: Any) -> None:
         self.address = address
+        self.peer_args = peer
         self.peer: FakeBusPeer | None = None
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(address)
@@ -884,7 +885,7 @@ class _OneShotBus:
             return
         # Published before the peer thread starts, so a client that got any reply
         # from the peer already sees it here.
-        peer = FakeBusPeer(sock)
+        peer = FakeBusPeer(sock, **self.peer_args)
         self.peer = peer
         peer.start()
 
@@ -1011,7 +1012,7 @@ def test_a_socket_owned_by_another_user_is_refused_before_auth(
     one_shot_bus.append(bus)
     uid = 4242
     monkeypatch.setattr(platform_compat, "unix_socket_peer_uid", lambda _sock: uid + 1)
-    with pytest.raises(DBusAuthError):
+    with pytest.raises(dbus_client.DBusForeignBus):
         dbus_client.connect(
             f"unix:path={sock_dir}/bus",
             uid=uid,
@@ -1021,6 +1022,42 @@ def test_a_socket_owned_by_another_user_is_refused_before_auth(
         )
     bus.close()
     assert bus.peer is not None and bus.peer.auth_line is None
+    one_shot_bus.clear()
+
+
+@needs_unix_paths
+@pytest.mark.parametrize(
+    ("owner", "reply", "foreign"),
+    [
+        (0, b"REJECTED EXTERNAL\r\n", True),
+        (0, b"ERROR\r\n", False),
+        (4242, b"REJECTED EXTERNAL\r\n", False),
+        (None, b"REJECTED EXTERNAL\r\n", False),
+    ],
+    ids=["root's-rejects-us", "root's-answers-badly", "our-own-rejects-us", "owner-unknown"],
+)
+def test_only_a_bus_of_roots_that_rejects_us_is_not_ours(
+    clock: ManualClock,
+    sock_dir: Path,
+    one_shot_bus: list[_OneShotBus],
+    monkeypatch: pytest.MonkeyPatch,
+    owner: int | None,
+    reply: bytes,
+    foreign: bool,
+) -> None:
+    bus = _OneShotBus(str(sock_dir / "bus"), auth_reply=reply)
+    one_shot_bus.append(bus)
+    monkeypatch.setattr(platform_compat, "unix_socket_peer_uid", lambda _sock: owner)
+    with pytest.raises(DBusAuthError) as caught:
+        dbus_client.connect(
+            f"unix:path={sock_dir}/bus",
+            uid=4242,
+            deadline=FALLBACK_TIMEOUT_SECS,
+            clock=clock.monotonic,
+            call_timeout=FALLBACK_TIMEOUT_SECS,
+        )
+    assert isinstance(caught.value, dbus_client.DBusForeignBus) is foreign
+    bus.close()
     one_shot_bus.clear()
 
 

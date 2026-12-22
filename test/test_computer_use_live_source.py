@@ -1208,8 +1208,8 @@ class TestHelpers:
 
     def test_the_reason_sets_split_the_closed_set(self):
         assert ls.PAUSE_REASONS.isdisjoint(ls.END_REASONS)
-        assert ls.WAIT_REASONS.isdisjoint(ls.PAUSE_REASONS | ls.END_REASONS)
-        assert ls.LIVE_REASONS == ls.PAUSE_REASONS | ls.END_REASONS | ls.WAIT_REASONS
+        waits = ls.LIVE_REASONS - (ls.PAUSE_REASONS | ls.END_REASONS)
+        assert waits == {ls.REASON_ANOTHER_WINDOW}
 
     def test_a_window_that_does_not_answer_pauses_the_stream(self):
         assert ls.REASON_NOT_RESPONDING in ls.PAUSE_REASONS
@@ -1291,6 +1291,64 @@ class TestSeveralPanels:
         # A heartbeat of a panel that already watches says nothing new.
         h.source.set_visible("chat-1", True, "tab-b")
         assert len(h.sink.states) == told + 1
+
+
+class TestASwitchTurnedOnAgain:
+    """The route lets a visible post through only while both switches are on."""
+
+    @pytest.mark.parametrize(
+        ("fact", "reason"),
+        [("computer_use_enabled", ls.REASON_DISABLED), ("live_enabled", ls.REASON_LIVE_OFF)],
+    )
+    def test_a_panel_that_joins_while_the_agent_is_idle_is_not_told_it_is_off(
+        self, h, fact, reason
+    ):
+        h.drive()
+        h.source.set_visible("chat-1", True, "tab-a")
+        h.tick()
+        setattr(h.facts, fact, False)
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, reason)
+        h.registry.turn_ended("chat-1")
+        setattr(h.facts, fact, True)
+        told = len(h.sink.states)
+        # tab-a still counts as watching, so the session's last state is kept.
+        h.source.set_visible("chat-1", True, "tab-b")
+        h.source.step()
+        assert h.sink.states[told:] == []
+
+    def test_a_tick_that_found_computer_use_off_does_not_hold_the_stream_once_it_is_on(self, h):
+        h.drive()
+        h.watch()
+        h.source.tick_done(h.tick(), ls.held(ls.REASON_DISABLED), 0.01)
+        # A post inside the facts' age may have passed on the older ones: the tick stands.
+        h.clock.advance(ls.LIVE_RECHECK_SECS / 2)
+        h.watch()
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_DISABLED)
+        h.clock.advance(ls.LIVE_RECHECK_SECS)
+        h.watch()
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+
+    @pytest.mark.parametrize("leaves", [False, True], ids=["stays", "leaves"])
+    def test_a_withheld_screenshot_line_ends_by_itself_once_the_agent_is_idle(self, h, leaves):
+        h.drive()
+        h.watch()
+        h.source.tick_done(h.tick(), ls.held(ls.REASON_OBSERVATION_WITHHELD), 0.01)
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_OBSERVATION_WITHHELD)
+        if leaves:
+            h.source.set_visible("chat-1", False)
+            assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_WATCHED)
+            told = len(h.sink.states)
+            h.registry.turn_ended("chat-1")
+            h.watch()
+            h.source.step()
+            assert h.sink.states[told:] == []
+            return
+        h.clock.advance(ls.LIVE_IDLE_STOP_SECS + 0.1)
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
 
 
 class TestAHeldTick:

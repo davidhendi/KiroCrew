@@ -99,13 +99,12 @@ END_REASONS = frozenset(
         REASON_UNSUPPORTED,
     }
 )
-#: A running stream is told one of these, paused, while another session's tick holds the
-#: one thread: its own window is not the slow one. Never a frame's reason (a frame that
-#: names one reads as the window's), and the stream keeps running.
-WAIT_REASONS = frozenset({REASON_ANOTHER_WINDOW})
 #: Every reason the stream may name. The card renders each from its catalog, and a
-#: reason outside this set is never sent.
-LIVE_REASONS = PAUSE_REASONS | END_REASONS | WAIT_REASONS
+#: reason outside this set is never sent. A running stream is told ``another_window``,
+#: paused, while another session's tick holds the one thread: its own window is not the
+#: slow one. It is never a frame's reason (a frame that names it reads as the window's),
+#: and the stream keeps running.
+LIVE_REASONS = PAUSE_REASONS | END_REASONS | {REASON_ANOTHER_WINDOW}
 
 #: What a backend's ``live_frame`` answers, as its refusal text, when a model call holds
 #: what the tick needs (the Linux driver's one shared accessibility connection). Not a
@@ -156,8 +155,9 @@ MAX_LIVE_STREAMS = 3
 #: Sessions the registry remembers, the oldest one that is not driving first, and as
 #: many windows a model capture returned an image of, the oldest first.
 MAX_TRACKED_SESSIONS = 64
-#: A tick that answers one of these ends the stream until the session's next dispatch:
-#: Computer Use turned off under it, or a backend that cannot stream after all.
+#: A tick that answers one of these ends the stream: Computer Use turned off under it, or a
+#: backend that cannot stream after all. The session's next dispatch may start one again,
+#: and, for Computer Use, so may a panel's post that passes with it back on.
 _TICK_END_REASONS = frozenset({REASON_DISABLED, REASON_UNSUPPORTED})
 
 
@@ -568,6 +568,8 @@ class LiveSource:
         that joins is told the session's current state, and the next frame that passes the
         floors reaches it even when the window has not changed. A beat while a tick has
         been held past LIVE_SLOW_CALL_SECS tells the watching panels so (:meth:`held_check`).
+        The route lets a visible post through only while Computer Use and the live view are
+        on, so an end that named either as off is over.
         """
         try:
             with self._lock:
@@ -579,6 +581,7 @@ class LiveSource:
                 if visible:
                     if watch is None:
                         watch = self._watch[session_key] = _Watch(since=now, changed_at=now)
+                    self._forget_switch_off(session_key, now)
                     if client not in watch.beats:
                         watch.changed_at = now
                         self._retell(session_key)
@@ -973,6 +976,21 @@ class LiveSource:
         self._reported[session_key] = report
         self._outbox.append(lambda: self._sink.state(session_key, stream, state, reason))
 
+    def _forget_switch_off(self, session_key: str, now: float) -> None:
+        """Drop an end that says a switch is off: this visible post passed both switches.
+
+        A tick reads the switch itself, and the post may have passed on facts up to
+        LIVE_RECHECK_SECS older, so a newer tick's word stands until the next post.
+        """
+        sticky = self._sticky.get(session_key)
+        if sticky is not None and sticky.reason == REASON_DISABLED:
+            if now - sticky.at < LIVE_RECHECK_SECS:
+                return
+            del self._sticky[session_key]
+        last = self._reported.get(session_key)
+        if last is not None and last.reason in (REASON_DISABLED, REASON_LIVE_OFF):
+            del self._reported[session_key]
+
     def _retell(self, session_key: str) -> None:
         """Send *session_key*'s last state again, for a panel that just joined."""
         last = self._reported.get(session_key)
@@ -1041,7 +1059,6 @@ __all__ = [
     "STATE_LIVE",
     "STATE_PAUSED",
     "TICK_YIELDED",
-    "WAIT_REASONS",
     "DrivingRegistry",
     "DrivingView",
     "LiveFacts",
