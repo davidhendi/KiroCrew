@@ -379,6 +379,9 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         # Register resources if gateway-managed
         if resources == "gateway":
             reg = await _register_app_off_loop(name)
+            # An enable that creates the owner-enable marker has already restarted a
+            # backend this gateway started (``grant_host_exec``), so the new spawn has the
+            # gateway origin the old one lacked.
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )
