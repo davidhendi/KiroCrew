@@ -1,14 +1,19 @@
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from runpy import run_path
 from unittest.mock import patch
 
-from gateway import configure_runtime, prepare_profile
+gateway = run_path(str(Path(__file__).resolve().parents[1] / "packaging/personal-macos/gateway.py"))
+configure_runtime = gateway["configure_runtime"]
+prepare_profile = gateway["prepare_profile"]
 
 
+@unittest.skipUnless(sys.platform == "darwin", "personal macOS launcher")
 class ProfileTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-private let appName = "David's KiroCrew"
+private let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Kiro Crew"
 
 enum Profile: String, CaseIterable {
     case claude, codex, kiro

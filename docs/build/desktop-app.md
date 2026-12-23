@@ -2617,7 +2617,7 @@ an always-on server) over an SSH tunnel, fetching a fresh token via
 See [`website/electron/README.md`](../../website/electron/README.md) and
 [remote-and-mobile.md](../guides/remote-and-mobile.md) for setup.
 
-## Build David's KiroCrew on macOS
+## Build the personal macOS app
 
 The personal launcher opens Sessions at startup. Choose **Claude Code**, **Codex** or
 **Kiro Agent** beside **New** to open a chat in its own window. The picker applies
@@ -2626,8 +2626,8 @@ or **Window → Arrange Chats Side by Side** to view several chats at once.
 
 ### Download an Apple Silicon build
 
-On the fork's **Actions** tab, choose **Build David's KiroCrew → Run workflow**.
-Enter an official KiroCrew release tag, or leave it blank for the tested version.
+On the fork's **Actions** tab, choose **Build personal macOS app → Run workflow**.
+Enter an official Kiro Crew release tag, or leave it blank for the tested version.
 On the completed run, download **David's KiroCrew.app.zip** under **Artifacts**,
 unzip it and move the app to Applications. The ZIP contains an ad hoc signed
 personal build and is retained for seven days.

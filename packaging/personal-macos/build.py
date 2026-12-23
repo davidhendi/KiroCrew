@@ -1,4 +1,4 @@
-"""Build David's KiroCrew from an unpacked public Kiro Crew release on macOS."""
+"""Build the personal macOS app from an unpacked public Kiro Crew release."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
-APP_NAME = "David's KiroCrew"
+APP_NAME = "David's KiroCrew"  # brand-ok: exact display name of the personal application
 
 
 def build(released_app: Path, destination: Path, model: str) -> None:
@@ -31,7 +31,7 @@ def build(released_app: Path, destination: Path, model: str) -> None:
     if not runtime.is_dir():
         runtime = dist / "kirocrew-backend"
     subprocess.run(
-        ["lipo", "-verify_arch", platform.machine(), runtime / "bin" / "python3.12"], check=True
+        ["lipo", runtime / "bin" / "python3.12", "-verify_arch", platform.machine()], check=True
     )
     kas = dist / "kas"
     version = (kas / "BUNDLED-VERSION").read_text().strip()

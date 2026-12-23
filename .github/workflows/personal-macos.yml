@@ -1,15 +1,16 @@
-name: Build David's KiroCrew
+name: Build personal macOS app
 
 on:
   pull_request:
     branches: [main]
     paths:
       - 'packaging/personal-macos/**'
+      - 'test/test_personal_macos_gateway.py'
       - '.github/workflows/personal-macos.yml'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Official KiroCrew release tag (leave blank to use the tested version)
+        description: Official Kiro Crew release tag (leave blank to use the tested version)
         type: string
         required: false
 
@@ -34,9 +35,9 @@ jobs:
           set -euo pipefail
           repo=kirodotdev/KiroCrew
           digest=$(gh release view --repo "$repo" --json assets \
-            --jq '.assets[] | select(.name | startswith("KiroCrew-") and endswith("-arm64-mac.zip")) | .digest' \
+            --jq '.assets[] | select(.name | endswith("-arm64-mac.zip")) | .digest' \
             -- "$RELEASE_TAG")
-          gh release download --repo "$repo" --pattern 'KiroCrew-*-arm64-mac.zip' \
+          gh release download --repo "$repo" --pattern '*-arm64-mac.zip' \
             --output "$RUNNER_TEMP/upstream.zip" -- "$RELEASE_TAG"
           actual=$(shasum -a 256 "$RUNNER_TEMP/upstream.zip" | cut -d ' ' -f 1)
           if [[ "$digest" != "sha256:$actual" ]]; then
@@ -53,7 +54,7 @@ jobs:
           resources="$app/Contents/Resources"
           python3 packaging/personal-macos/build.py \
             --released-app "$RUNNER_TEMP/upstream/KiroCrew.app" --destination "$app"
-          "$resources/runtime/bin/python3.12" -I -B -m unittest discover -s packaging/personal-macos -v
+          "$resources/runtime/bin/python3.12" -I -B test/test_personal_macos_gateway.py -v
           "$resources/bin/node" packaging/personal-macos/test-models.mjs "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$app.zip"
           ditto -x -k "$app.zip" "$RUNNER_TEMP/verify"

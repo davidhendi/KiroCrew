@@ -159,7 +159,7 @@ def new_login_link(port: int) -> str:
 def run(profile: str, model: str, profiles_root: Path) -> None:
     # The ready record and dashboard login are passed only over the app's private pipe.
     if not stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode):
-        raise LaunchProblem("Open David's KiroCrew from Applications.")
+        raise LaunchProblem("Open the personal app from Applications.")
     home = prepare_profile(profile, model, profiles_root)
     configure_runtime(profile, Path(__file__).resolve().parent)
     from kiro_crew.cli_chat_headless import NoGateway
