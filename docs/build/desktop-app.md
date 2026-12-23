@@ -2617,6 +2617,49 @@ an always-on server) over an SSH tunnel, fetching a fresh token via
 See [`website/electron/README.md`](../../website/electron/README.md) and
 [remote-and-mobile.md](../guides/remote-and-mobile.md) for setup.
 
+## Build the personal macOS app
+
+The personal launcher opens Sessions at startup. Choose **Claude Code**, **Codex** or
+**Kiro Agent** beside **New** to open a chat in its own window. The picker applies
+to the next chat in that window. Use **Open Chats** to return to a running session
+or **Window → Arrange Chats Side by Side** to view several chats at once.
+
+### Download an Apple Silicon build
+
+On the fork's **Actions** tab, choose **Build personal macOS app → Run workflow**.
+Enter an official Kiro Crew release tag, or leave it blank for the tested version.
+On the completed run, download **David's KiroCrew.app.zip** under **Artifacts**,
+unzip it and move the app to Applications. The ZIP contains an ad hoc signed
+personal build and is retained for seven days.
+Launcher changes in pull requests to `main` run the same build and tests.
+
+Install the harnesses you plan to use on the destination Mac. At startup the
+gateway searches the app's inherited PATH and Kiro Crew's standard tool locations,
+including Homebrew, `~/.local/bin` and supported Node version managers.
+
+### Build locally
+
+Start with an unpacked public macOS Kiro Crew release for your Mac. The builder
+uses its bundled Python 3.12, dashboard and Kiro Agent with Node 22 or newer.
+Install Python 3.9+, npm and the Xcode Command Line Tools.
+
+```sh
+python3 packaging/personal-macos/build.py \
+    --released-app "/path/to/KiroCrew.app" \
+    --destination "$HOME/Applications/David's KiroCrew.app"
+```
+
+Choose a new destination in an existing folder. The builder installs the locked
+Claude adapter from npm and signs the resulting application locally. Claude Code
+uses the model choices its CLI reports, subject to managed model settings. To
+start Kiro Agent chats with a specific model, pass `--kiro-model` with an ID
+from your Kiro Agent catalog when building.
+
+Each harness keeps its own settings and sessions under
+`~/Library/Application Support/io.github.davidhendi.kirocrew/profiles/`.
+The launcher remembers the harness of the last successfully created chat.
+Quit the app to stop its gateways.
+
 ## See also
 
 - [install.md](../guides/install.md) — all three build/run methods and the build targets
