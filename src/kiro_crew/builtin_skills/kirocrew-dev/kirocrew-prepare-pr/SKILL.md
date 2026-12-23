@@ -36,6 +36,10 @@ make it green" is the full loop. A hold turns off Phase 4's auto-merge, nothing 
 **Never `gh pr merge` without `--auto`, and never bypass a required review or
 check.** GitHub lands it once required reviews and checks pass.
 
+**Never run a full test suite locally.** Before you open or update a PR, run the
+tests related to the code you changed (`scripts/local-gate.py`) and get them green;
+CI runs the full suites. A local push with a red related test does not go out.
+
 ## Kiro Crew CI at a glance
 
 Full detail: `docs/ci/ci-and-reviews.md` and `CONTRIBUTING.md`. CI wins over prose.
@@ -126,11 +130,14 @@ bullets. A security-class rebuttal argues *not a defect*. Read
 ### Overriding a false positive or over-engineering
 
 A **writer** of the repository may record `/ai-review override <lane> <head-sha>
-<class>: <reason>`, which turns one lane green for one head. A real security,
-data-loss or corruption defect, a crash or a removed guard gets fixed, never
-overridden. Read `references/overrides.md` before you post or propose one, or
-sign a `Sensitive Change Review` record: both can need a labelled agent
-sign-off. Report each (lane, span, SHA, reason) in the Phase 4 report.
+<class>: <reason>`, which turns one lane green for one head. A real defect in code
+this PR adds or changes gets fixed, never overridden. To override, ask the person
+("May I override <lane> on <sha>? The finding is ..."); on their yes, post the
+override, `Sensitive Change Review` record, `/pr-size approve` or waiver label
+yourself with `post_signoff.py`, as a labelled agent sign-off quoting the yes. Never
+hand the person text to paste. Read
+`references/overrides.md` first. Report each (lane, span, SHA, reason, permission)
+in the Phase 4 report.
 
 ## Scripts — decisions come from exit codes
 
