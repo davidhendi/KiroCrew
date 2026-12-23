@@ -1949,9 +1949,9 @@ async def run(self: GatewayOrchestrator) -> None:
         self.dashboard_state.slack_owner_claim = OwnerClaim(self)
 
     # Deferred tracked-channel capability probe (fire-and-forget, never
-    # awaited — boot latency is unaffected). A Slack install created before
-    # the manifest gained groups:history keeps its old grant, so a tracked
-    # private channel delivers no events and nothing logs; the probe turns
+    # awaited — boot latency is unaffected). Under a Slack install without
+    # groups:history (the default manifest leaves it out) a tracked private
+    # channel delivers no events and nothing logs; the probe turns
     # that silent-dead state into a warning + dashboard notification.
     if connected and self.slack is not None and self._tracking_channels:
         _scope_task = asyncio.create_task(

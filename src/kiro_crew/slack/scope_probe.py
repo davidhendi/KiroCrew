@@ -1,10 +1,10 @@
 """Tracked-channel history-readability probe.
 
-Slack grants OAuth scopes only at install time: an install created before the
-app manifest gained ``groups:history``/``message.groups`` keeps its old grant
-set even after the manifest is fixed, so a tracked private channel delivers no
-message events and the silence is indistinguishable from "nobody wrote
-anything". This probe gives that dead state a trace: one cheap
+Slack grants OAuth scopes only at install time. An install without
+``groups:history``/``message.groups`` (the default manifest offers them on
+commented lines; code channels ask for them) cannot read a tracked private
+channel, and the silence is indistinguishable from "nobody wrote anything".
+This probe gives that dead state a trace: one cheap
 ``conversations.history(limit=1)`` capability check per tracked channel,
 emitting a log warning (and a dashboard notification) for every channel the
 bot token cannot read.
@@ -31,16 +31,16 @@ logger = logging.getLogger(__name__)
 
 # Slack error codes that definitively mean the bot token cannot read the
 # channel's history under its current OAuth grant:
-# - ``missing_scope``: the install predates a required scope (for a private
-#   channel that is ``groups:history`` on a pre-manifest-fix install).
+# - ``missing_scope``: the install lacks a scope (for a private channel that
+#   is ``groups:history``, which the default manifest leaves out).
 # - ``channel_not_found``: the token cannot see the channel at all (a private
 #   channel outside the grant's visibility looks nonexistent to the API).
 UNREADABLE_ERRORS = frozenset({"missing_scope", "channel_not_found"})
 
 _REINSTALL_HINT = (
-    "the Slack app install likely predates the current OAuth scopes "
-    "(groups:history / message.groups) — reinstall the Slack app from the "
-    "bundled manifest to restore private-channel message delivery. A manifest "
+    "the Slack app likely lacks the groups:history scope and the message.groups "
+    "event — add both to the app (uncomment them in the bundled manifest) and "
+    "reinstall it to read private channels. A manifest "
     "from `kirocrew manifest` renames the slash command to /kirocrew-<alias>; "
     "the gateway answers it, and running the `kirocrew config set slack.command` "
     "line it prints keeps later manifest updates on that name (no restart)."

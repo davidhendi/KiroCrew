@@ -158,6 +158,12 @@ OPTIONAL_BOT_SCOPES: frozenset[str] = frozenset({"users:read.email"})
 #: channels ask for it themselves; without them the manifest offers it on a
 #: commented line the owner uncomments (``slack.thread_conductor`` uses it).
 CONDUCTOR_CANVAS_SCOPE = "canvases:write"
+#: The bot scope that reads a private channel's messages. Code channels ask for
+#: it; without them the manifest offers it on a commented line, because an
+#: @mention in a private channel is answered without it. An install that holds
+#: it (every app made from an earlier manifest does) still uses it for thread
+#: replies and history there, so it is never a leftover to remove.
+PRIVATE_HISTORY_SCOPE = "groups:history"
 
 #: A gated template line: ``<content>  #@flag`` or ``#@flag1|flag2`` at line end;
 #: ``#@!flag`` gates on the switch being OFF (a line the switch replaces).
@@ -222,6 +228,7 @@ def render(
     strip_comments: bool = False,
     features: Iterable[str] | None = None,
     command: str | None = None,
+    private_history: bool = False,
 ) -> str:
     """The manifest with *alias* substituted, for the switches in *features*.
 
@@ -233,8 +240,15 @@ def render(
     already registers, which the gateway answers as ``slack.command``. A
     command of the wrong shape is ignored. The deep link never takes one: its
     payload must stay one the exfil validator can rebuild from the alias.
+    *private_history* uncomments the two opt-in lines (``groups:history`` and
+    ``message.groups``): the manifest an EXISTING app that holds the scope is
+    updated from must not take its private channels away. Never for the deep
+    link either.
     """
     text = stripped_template(features) if strip_comments else template(features)
+    if private_history and not strip_comments:
+        for line in (PRIVATE_HISTORY_SCOPE, "message.groups"):
+            text = text.replace(f"# - {line}\n", f"- {line}\n")
     slash = command if command and _COMMAND_RE.match(command) else slash_command(alias)
     return text.replace(COMMAND_PLACEHOLDER, slash).replace(ALIAS_PLACEHOLDER, alias)
 

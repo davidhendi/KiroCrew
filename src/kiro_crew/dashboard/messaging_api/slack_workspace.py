@@ -527,8 +527,17 @@ async def api_slack_manifest(request: web.Request) -> web.Response:
         features = manifest_features(cfg) if cfg is not None else frozenset()
     except Exception:
         features = frozenset()
+    # An install that reads its private channels keeps doing so after its app is
+    # updated from this manifest: the default leaves that scope on a commented line.
+    from kiro_crew.slack.features import granted_scopes
+
+    keeps_private = not explicit and slack_manifest.PRIVATE_HISTORY_SCOPE in (
+        granted_scopes() or ()
+    )
     try:
-        rendered = slack_manifest.render(alias, features=features, command=command)
+        rendered = slack_manifest.render(
+            alias, features=features, command=command, private_history=keeps_private
+        )
         create_url = slack_manifest.deep_link(alias, features)
     except FileNotFoundError:
         return web.json_response({"error": "manifest template missing"}, status=500)
