@@ -1,0 +1,65 @@
+name: Build David's KiroCrew
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'packaging/personal-macos/**'
+      - '.github/workflows/personal-macos.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Official KiroCrew release tag (leave blank to use the tested version)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify the official Apple Silicon release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v0.16.1' }}
+        run: |
+          set -euo pipefail
+          repo=kirodotdev/KiroCrew
+          digest=$(gh release view --repo "$repo" --json assets \
+            --jq '.assets[] | select(.name | startswith("KiroCrew-") and endswith("-arm64-mac.zip")) | .digest' \
+            -- "$RELEASE_TAG")
+          gh release download --repo "$repo" --pattern 'KiroCrew-*-arm64-mac.zip' \
+            --output "$RUNNER_TEMP/upstream.zip" -- "$RELEASE_TAG"
+          actual=$(shasum -a 256 "$RUNNER_TEMP/upstream.zip" | cut -d ' ' -f 1)
+          if [[ "$digest" != "sha256:$actual" ]]; then
+            echo "::error::The ZIP does not match the digest published by kirodotdev/KiroCrew."
+            exit 1
+          fi
+          ditto -x -k "$RUNNER_TEMP/upstream.zip" "$RUNNER_TEMP/upstream"
+
+      - name: Build and test the personal app
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/David's KiroCrew.app"
+          resources="$app/Contents/Resources"
+          python3 packaging/personal-macos/build.py \
+            --released-app "$RUNNER_TEMP/upstream/KiroCrew.app" --destination "$app"
+          "$resources/runtime/bin/python3.12" -I -B -m unittest discover -s packaging/personal-macos -v
+          "$resources/bin/node" packaging/personal-macos/test-models.mjs "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$app.zip"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: "${{ runner.temp }}/David's KiroCrew.app.zip"
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

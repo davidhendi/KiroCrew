@@ -2624,10 +2624,24 @@ The personal launcher opens Sessions at startup. Choose **Claude Code**, **Codex
 to the next chat in that window. Use **Open Chats** to return to a running session
 or **Window → Arrange Chats Side by Side** to view several chats at once.
 
+### Download an Apple Silicon build
+
+On the fork's **Actions** tab, choose **Build David's KiroCrew → Run workflow**.
+Enter an official KiroCrew release tag, or leave it blank for the tested version.
+On the completed run, download **David's KiroCrew.app.zip** under **Artifacts**,
+unzip it and move the app to Applications. The ZIP contains an ad hoc signed
+personal build and is retained for seven days.
+Launcher changes in pull requests to `main` run the same build and tests.
+
+Install the harnesses you plan to use on the destination Mac. At startup the
+gateway searches the app's inherited PATH and Kiro Crew's standard tool locations,
+including Homebrew, `~/.local/bin` and supported Node version managers.
+
+### Build locally
+
 Start with an unpacked public macOS Kiro Crew release for your Mac. The builder
 uses its bundled Python 3.12, dashboard and Kiro Agent with Node 22 or newer.
-Install Python 3.9+, npm and the Xcode Command Line Tools. Install the harness
-executables you use and put them on your shell's PATH before building.
+Install Python 3.9+, npm and the Xcode Command Line Tools.
 
 ```sh
 python3 packaging/personal-macos/build.py \
