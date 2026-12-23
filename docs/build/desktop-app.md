@@ -2617,6 +2617,35 @@ an always-on server) over an SSH tunnel, fetching a fresh token via
 See [`website/electron/README.md`](../../website/electron/README.md) and
 [remote-and-mobile.md](../guides/remote-and-mobile.md) for setup.
 
+## Build David's KiroCrew on macOS
+
+The personal launcher opens Sessions at startup. Choose **Claude Code**, **Codex** or
+**Kiro Agent** beside **New** to open a chat in its own window. The picker applies
+to the next chat in that window. Use **Open Chats** to return to a running session
+or **Window → Arrange Chats Side by Side** to view several chats at once.
+
+Start with an unpacked public macOS Kiro Crew release for your Mac. The builder
+uses its bundled Python 3.12, dashboard and Kiro Agent with Node 22 or newer.
+Install Python 3.9+, npm and the Xcode Command Line Tools. Install the harness
+executables you use and put them on your shell's PATH before building.
+
+```sh
+python3 packaging/personal-macos/build.py \
+    --released-app "/path/to/KiroCrew.app" \
+    --destination "$HOME/Applications/David's KiroCrew.app"
+```
+
+Choose a new destination in an existing folder. The builder installs the locked
+Claude adapter from npm and signs the resulting application locally. Claude Code
+uses the model choices its CLI reports, subject to managed model settings. To
+start Kiro Agent chats with a specific model, pass `--kiro-model` with an ID
+from your Kiro Agent catalog when building.
+
+Each harness keeps its own settings and sessions under
+`~/Library/Application Support/io.github.davidhendi.kirocrew/profiles/`.
+The launcher remembers the harness of the last successfully created chat.
+Quit the app to stop its gateways.
+
 ## See also
 
 - [install.md](../guides/install.md) — all three build/run methods and the build targets
