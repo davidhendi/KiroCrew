@@ -47,6 +47,20 @@ def prepare_profile(profile: str, model: str, profiles_root: Path) -> Path:
     return home
 
 
+def configure_runtime(profile: str, resources: Path) -> None:
+    from kiro_crew.env import augmented_path
+
+    bundled_bin = str(resources / "bin")
+    os.environ.setdefault("KIROCREW_NODE_BIN_DIR", bundled_bin)
+    os.environ["PATH"] = augmented_path(
+        os.pathsep.join([bundled_bin, os.environ.get("PATH", os.defpath)])
+    )
+    os.environ["KIROCREW_BUNDLED_KAS_DIR"] = str(resources / "kas")
+    if profile == "claude":
+        adapter = resources / "claude-acp/node_modules/@agentclientprotocol/claude-agent-acp"
+        os.environ["CLAUDE_AGENT_ACP_BIN"] = str(adapter / "dist/index.js")
+
+
 def receive_ready(gateway: subprocess.Popen, home: Path) -> dict:
     ready: queue.Queue = queue.Queue()
 
@@ -145,6 +159,7 @@ def run(profile: str, model: str, profiles_root: Path) -> None:
     if not stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode):
         raise LaunchProblem("Open David's KiroCrew from Applications.")
     home = prepare_profile(profile, model, profiles_root)
+    configure_runtime(profile, Path(__file__).resolve().parent)
     from kiro_crew.cli_chat_headless import NoGateway
 
     command = [

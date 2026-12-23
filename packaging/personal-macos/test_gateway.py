@@ -1,11 +1,12 @@
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gateway import prepare_profile
+from gateway import configure_runtime, prepare_profile
 
 
 class ProfileTests(unittest.TestCase):
@@ -25,6 +26,23 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(config["agent"], {"acp_backend": home.name})
             self.assertEqual(home.stat().st_mode & 0o777, 0o700)
         self.assertEqual(os.environ["KIROCREW_BIND"], "127.0.0.1")
+
+    def test_finder_launch_discovers_tools_on_the_destination_mac(self):
+        home = self.root / "user"
+        tools = home / ".local/bin"
+        resources = self.root / "App Resources"
+        tools.mkdir(parents=True)
+        (resources / "bin").mkdir(parents=True)
+        for binary in [tools / name for name in ("claude", "codex", "codex-acp")] + [
+            resources / "bin/node"
+        ]:
+            binary.touch(mode=0o700)
+        with patch.dict(os.environ, {"HOME": str(home), "PATH": os.defpath}, clear=True):
+            prepare_profile("claude", "", home / "profiles")
+            configure_runtime("claude", resources)
+            for name in ("claude", "codex", "codex-acp"):
+                self.assertEqual(shutil.which(name), str(tools / name))
+            self.assertEqual(shutil.which("node"), str(resources / "bin/node"))
 
     def test_reopening_preserves_existing_settings(self):
         home = prepare_profile("kiro", "first-model", self.root)

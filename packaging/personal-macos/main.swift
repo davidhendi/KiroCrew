@@ -64,15 +64,8 @@ final class PrivateGateway {
         for key in ["PYTHONPATH", "PYTHONHOME", "KIROCREW_HOME", "KIROCREW_PORT"] {
             env.removeValue(forKey: key)
         }
-        let configured = Bundle.main.object(forInfoDictionaryKey: "CrewToolDirectories") as? [String] ?? []
-        let nodeDirectory = resources.appendingPathComponent("bin").path
-        env["KIROCREW_BUNDLED_KAS_DIR"] = resources.appendingPathComponent("kas").path
         if profile == .kiro, let model = Bundle.main.object(forInfoDictionaryKey: "CrewKiroModel") as? String {
             task.arguments?.append(contentsOf: ["--model", model])
-        }
-        env["PATH"] = ([nodeDirectory] + configured + [env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"]).joined(separator: ":")
-        if profile == .claude {
-            env["CLAUDE_AGENT_ACP_BIN"] = resources.appendingPathComponent("claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js").path
         }
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         task.environment = env

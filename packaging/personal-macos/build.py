@@ -74,7 +74,6 @@ def build(released_app: Path, destination: Path, model: str) -> None:
             ["patch", "-p1", "-i", SOURCE / "claude-models.patch"], cwd=package, check=True
         )
 
-        tools = [shutil.which(name) for name in ("claude", "codex", "codex-acp")]
         info = {
             "CFBundleDisplayName": APP_NAME,
             "CFBundleName": APP_NAME,
@@ -86,9 +85,6 @@ def build(released_app: Path, destination: Path, model: str) -> None:
             "CFBundleShortVersionString": donor["CFBundleShortVersionString"],
             "LSMinimumSystemVersion": "13.0",
             "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
-            "CrewToolDirectories": list(
-                dict.fromkeys(str(Path(tool).parent) for tool in tools if tool)
-            ),
             "CrewKiroModel": model,
         }
         with (app / "Contents" / "Info.plist").open("wb") as file:

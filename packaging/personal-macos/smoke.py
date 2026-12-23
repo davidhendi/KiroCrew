@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import plistlib
 import select
 import subprocess
 import tempfile
@@ -14,18 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 def start(profile, contents, root, stack):
     resources = contents / "Resources"
-    with (contents / "Info.plist").open("rb") as file:
-        directories = plistlib.load(file)["CrewToolDirectories"]
-    env = {
-        **os.environ,
-        "PATH": os.pathsep.join([str(resources / "bin"), *directories, os.environ["PATH"]]),
-        "KIROCREW_BUNDLED_KAS_DIR": str(resources / "kas"),
-    }
-    if profile == "claude":
-        env["CLAUDE_AGENT_ACP_BIN"] = str(
-            resources
-            / "claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
-        )
+    env = {**os.environ, "PATH": os.defpath}
     process = stack.enter_context(
         subprocess.Popen(
             [
