@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from runpy import run_path
 from unittest.mock import patch
@@ -16,12 +17,9 @@ prepare_profile = gateway["prepare_profile"]
 @unittest.skipUnless(sys.platform == "darwin", "personal macOS launcher")
 class ProfileTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        environment = patch.dict(os.environ)
-        environment.start()
-        self.addCleanup(environment.stop)
+        contexts = self.enterContext(ExitStack())
+        self.root = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
+        contexts.enter_context(patch.dict(os.environ))
 
     def test_concurrent_harnesses_have_separate_configurations(self):
         homes = [prepare_profile(profile, "", self.root) for profile in ("claude", "codex")]
