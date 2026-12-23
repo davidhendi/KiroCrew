@@ -24,6 +24,6 @@ def _isolate_cron_auto_vouch_state(_floor_monkeypatch):
     auto_vouch = sys.modules.get("kiro_crew.cron_service.auto_vouch")
     if auto_vouch is None:
         return
-    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", {})
     _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
     _floor_monkeypatch.setattr(auto_vouch, "_unchecked_jobs", {}, raising=False)

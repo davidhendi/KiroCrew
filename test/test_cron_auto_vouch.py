@@ -8,6 +8,7 @@ trusted load drops the grant, while every trusted writer's ``auto`` keeps workin
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -18,7 +19,7 @@ import pytest
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import auto_vouch
 from kiro_crew.cron_service.owner_grant import migrate_owner_grants
-from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreBusy
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
@@ -30,7 +31,7 @@ def _outside_sandbox(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         "kiro_crew.sandbox_unavailable.agent_confinement_evidence", lambda *a, **k: None
     )
-    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False, raising=False)
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", {}, raising=False)
     _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {}, raising=False)
     _floor_monkeypatch.setattr(auto_vouch, "_unchecked_jobs", {}, raising=False)
     _floor_monkeypatch.setattr(auto_vouch, "_PENDING_WAIT_SECS", 0, raising=False)
@@ -388,7 +389,7 @@ def test_a_lost_vouch_file_trusts_no_grant(tmp_path):
 
 def _restart(monkeypatch) -> None:
     """Cold process state, as after a gateway restart."""
-    monkeypatch.setattr(auto_vouch, "_auto_withheld", False)
+    monkeypatch.setattr(auto_vouch, "_auto_withheld", {})
     monkeypatch.setattr(auto_vouch, "_unchecked", {})
     monkeypatch.setattr(auto_vouch, "_unchecked_jobs", {}, raising=False)
 
@@ -791,6 +792,215 @@ def test_a_failed_prune_withholds_auto_across_a_restart(tmp_path, _floor_monkeyp
     _restart(_floor_monkeypatch)  # another restart
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
     assert not auto_vouch.auto_withheld()
+
+
+def test_one_failed_prune_does_not_cost_later_saves_their_auto(tmp_path, _floor_monkeypatch):
+    """After one failed record update, the next good save ends the pause and is signed:
+    no job loses auto at the next reload or restart, and none needs a restart to get it."""
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+
+    edited = _owner_auto_job(tmp_path)
+    gateway = CronService(base_dir=tmp_path)
+    other = gateway.add_job(name="other", message="hi", every_secs=3600, approval_mode="auto").id
+    real = auto_vouch._write_vouched
+    calls: list[int] = []
+
+    def fail_second(store_dir, macs, pending=()):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("disk busy")
+        real(store_dir, macs, pending)
+
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", fail_second)
+    gateway.update_job(edited, message="edited")
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", real)
+    assert auto_vouch.auto_withheld()
+
+    # Another process changes the store (the owner's CLI), so the gateway reloads and
+    # checks every record while the pause is on.
+    data = _store(tmp_path)
+    data["jobs"].append(_planted("asks", approval_mode=""))
+    _write_store(tmp_path, data)
+    gateway._sync()
+    gateway.update_job(other, message="ran")  # what a finished run's save does
+    gateway.update_job(edited, message="ran too")
+    assert not auto_vouch.auto_withheld()
+    assert effective_job_approval_mode(_job(gateway, other).approval_mode) == "auto"
+
+    _restart(_floor_monkeypatch)
+    restarted = CronService(base_dir=tmp_path)
+    assert _job(restarted, other).approval_mode == "auto"
+    assert _job(restarted, edited).approval_mode == "auto"
+
+
+def test_a_lock_usable_again_ends_the_pause_and_keeps_an_unchanged_jobs_auto(
+    tmp_path, _floor_monkeypatch
+):
+    """A save of another job while the lock cannot be opened changes no grant: once a
+    save can update the record, the next sync checks it and auto is back for good."""
+    _needs_chmod()
+    job_id = _owner_auto_job(tmp_path)
+    gateway = CronService(base_dir=tmp_path)
+    lock = auto_vouch.vouch_dir(tmp_path) / ".lock"
+    lock.chmod(0)
+    try:
+        gateway.add_job(name="while locked", message="hi", every_secs=3600)
+        assert auto_vouch.auto_withheld()
+    finally:
+        lock.chmod(0o600)
+    gateway.add_job(name="after", message="hi", every_secs=3600)
+    gateway._sync()
+    assert not auto_vouch.auto_withheld()
+    gateway.update_job(job_id, message="ran")
+
+    _restart(_floor_monkeypatch)
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+
+
+def test_the_first_edit_after_the_lock_recovers_keeps_an_unchanged_jobs_auto(
+    tmp_path, _floor_monkeypatch
+):
+    """No other save or sync comes between: the edit itself checks the record first."""
+    _needs_chmod()
+    job_id = _owner_auto_job(tmp_path)
+    gateway = CronService(base_dir=tmp_path)
+    lock = auto_vouch.vouch_dir(tmp_path) / ".lock"
+    lock.chmod(0)
+    try:
+        gateway.add_job(name="while locked", message="hi", every_secs=3600)
+    finally:
+        lock.chmod(0o600)
+    gateway.update_job(job_id, name="renamed")
+
+    _restart(_floor_monkeypatch)
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+
+
+@pytest.mark.parametrize("closed", [(".lock",), (".lock", "auto.json", "grants.json")])
+def test_no_vouched_form_of_an_unrecorded_revocation_comes_back(tmp_path, monkeypatch, closed):
+    """An older store's job is vouched as stored and as settled. The revoked one is the
+    settled form; the older backup holds the other. The owner can still turn it on."""
+    _needs_chmod()
+    job_id = _older_store_with_unzoned_auto_job(tmp_path)
+    old_raw = (tmp_path / _CRONS_FILE).read_bytes()
+    CronService(base_dir=tmp_path)  # vouches both forms
+    _in_sandbox_add(tmp_path, monkeypatch)  # stores the settled form, record unchanged
+    leaf = auto_vouch.vouch_dir(tmp_path)
+    (leaf / "grants.json").write_text(json.dumps({job_id: 1}))
+    gateway = CronService(base_dir=tmp_path)
+    for name in closed:
+        (leaf / name).chmod(0)
+    try:
+        gateway.update_job(job_id, approval_mode="")
+        assert auto_vouch._revoked_ids(tmp_path) == {job_id}
+    finally:
+        for name in closed:
+            (leaf / name).chmod(0o600)
+    (tmp_path / _CRONS_FILE).write_bytes(old_raw)
+    gateway.add_job(name="unrelated", message="hi", every_secs=3600)
+    assert not auto_vouch.auto_withheld()
+    assert _job(gateway, job_id).approval_mode == ""
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+    gateway.update_job(job_id, approval_mode="auto")
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+
+
+@pytest.mark.parametrize("fails", [None, "grants.json", "auto.json", "crons.json"])
+@pytest.mark.parametrize("regrant", [True, False])
+@pytest.mark.parametrize("unread", [True, False])
+def test_only_a_saved_grant_from_another_process_ends_an_unrecorded_revocation(
+    tmp_path, regrant, fails, unread
+):
+    """The owner's CLI granting the job again makes the revoked record's MAC again, and it
+    counts once saved, also when the revocation could not read the last stamp. A failed
+    save is reported, and it, or a backup put back that the CLI merely saves over, does
+    not count. A gateway load just before the stamp is written is made again."""
+    from kiro_crew import atomic_write as writer
+
+    _needs_chmod()
+    real, withheld = writer.atomic_write, auto_vouch._auto_withheld
+
+    def write(path, *args, **kwargs):
+        if Path(path).name == fails:
+            raise OSError("disk full")
+        if Path(path).name == "grants.json":
+            with pytest.MonkeyPatch.context() as in_gateway:
+                in_gateway.setattr(auto_vouch, "_auto_withheld", withheld)
+                gateway._sync()
+            assert _job(gateway, job_id).approval_mode == ""
+        real(path, *args, **kwargs)
+
+    job_id = _owner_auto_job(tmp_path)
+    old_raw = (tmp_path / _CRONS_FILE).read_bytes()
+    gateway = CronService(base_dir=tmp_path)
+    lock = auto_vouch.vouch_dir(tmp_path) / ".lock"
+    lock.chmod(0)
+    lock.with_name("grants.json").chmod(0 if unread else 0o600)
+    try:
+        gateway.update_job(job_id, approval_mode="")
+    finally:
+        lock.chmod(0o600)
+        lock.with_name("grants.json").chmod(0o600)
+    if not regrant:
+        (tmp_path / _CRONS_FILE).write_bytes(old_raw)
+    with pytest.MonkeyPatch.context() as other_process:
+        _restart(other_process)
+        cli = CronService(base_dir=tmp_path)
+        if regrant:
+            other_process.setattr(writer, "atomic_write", write)
+            edit = {"message": "new"} if fails == "auto.json" else {}  # makes a new MAC
+            failure = pytest.raises(OSError if fails == "crons.json" else CronStoreBusy)
+            with failure if fails else contextlib.nullcontext():
+                cli.update_job(job_id, approval_mode="auto", **edit)
+            assert _store(tmp_path)["jobs"][0]["approval_mode"] == ("" if fails else "auto")
+        else:
+            cli.add_job(name="unrelated", message="hi", every_secs=3600)
+    if fails:
+        (tmp_path / _CRONS_FILE).write_bytes(old_raw)
+    gateway.add_job(name="next", message="hi", every_secs=3600)
+    expected = "auto" if regrant and not fails else ""
+    assert _job(gateway, job_id).approval_mode == expected
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == expected
+
+
+def test_a_good_save_of_another_store_does_not_end_the_pause(tmp_path):
+    """Only the store whose record a save could not update can make that good: the grant
+    it revoked is still vouched there until then."""
+    import gc
+
+    _needs_chmod()
+    first, second = tmp_path / "a", tmp_path / "b"
+    job_id = _owner_auto_job(first)
+    other = CronService(base_dir=second)
+    lock = auto_vouch.vouch_dir(first) / ".lock"
+    lock.chmod(0)
+    try:
+        CronService(base_dir=first).update_job(job_id, approval_mode="")
+    finally:
+        lock.chmod(0o600)
+    gc.collect()  # no job object of the first store is left to hold the pause
+    other.add_job(name="b", message="hi", every_secs=3600, approval_mode="auto")
+    assert auto_vouch.auto_withheld()
+
+    CronService(base_dir=first).add_job(name="a", message="hi", every_secs=3600)
+    assert not auto_vouch.auto_withheld()
+    assert auto_vouch._read_vouched(first) == set()  # the revocation is recorded
+
+
+def test_a_sandboxed_save_costs_only_the_changed_job_its_auto(tmp_path, monkeypatch):
+    edited = _owner_auto_job(tmp_path)
+    kept = (
+        CronService(base_dir=tmp_path)
+        .add_job(name="kept", message="hi", cron_expr="0 9 * * *", approval_mode="auto")
+        .id
+    )
+    monkeypatch.setattr("kiro_crew.sandbox_launch_mark._launched_in_sandbox", True)
+    CronService(base_dir=tmp_path).update_job(edited, message="changed in the sandbox")
+    monkeypatch.setattr("kiro_crew.sandbox_launch_mark._launched_in_sandbox", False)
+
+    outside = CronService(base_dir=tmp_path)
+    assert _job(outside, edited).approval_mode == ""
+    assert _job(outside, kept).approval_mode == "auto"
 
 
 def test_a_pending_record_does_not_vouch_its_loaded_form(tmp_path, _floor_monkeypatch):

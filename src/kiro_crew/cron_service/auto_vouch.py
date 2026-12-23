@@ -78,6 +78,9 @@ _VOUCH_FILE = "auto.json"
 #: Written with the first vouch file. A missing vouch file beside it means the vouch
 #: was lost, not that this is the one-time upgrade, so no grant is trusted.
 _BASELINE_FILE = "baseline"
+#: Per job id, the time (always rising) of the last trusted save that gave the job a grant
+#: its stored record did not hold: a grant set again makes the same MAC as the one revoked.
+_GRANTS_FILE = "grants.json"
 _LOCK_FILE = ".lock"
 #: Bound on waiting for another vouch writer. Each holder does one small file write.
 _LOCK_TIMEOUT_SECS = 5.0
@@ -87,19 +90,24 @@ _LOCK_POLL_SECS = 0.01
 #: its store write and its prune, so a mark that outlasts this is a stopped save.
 _PENDING_WAIT_SECS = 2.0
 
-#: Set by a save that wrote the store but could not record its grants (the record's
-#: lock could not be opened) or could not drop the records it replaced. While set
-#: (and while :data:`_unchecked_jobs` or :data:`_unchecked` holds anything), no job
+#: The store directories whose last save wrote the store but could not record its grants
+#: (the record's lock could not be opened) or could not drop the records it replaced.
+#: While it holds any (and while :data:`_unchecked_jobs` or :data:`_unchecked` does), no job
 #: fires with auto approval or a Bot owner grant; the stored fields are left as they
-#: are, so a save never turns the owner's auto off. Stays set until the process restarts.
-_auto_withheld = False
+#: are, so a save never turns the owner's auto off. A store leaves it at its own next save
+#: that brings its record up to date: nothing that store replaced is vouched after that.
+#: Each holds the ids of the jobs whose grant such saves replaced or revoked with the lock
+#: unavailable: the record still vouches every form of it, so a load trusts none (a backup
+#: put back before the record is updated must not bring back a grant the owner revoked).
+#: The value is the job's stamp in :data:`_GRANTS_FILE` then (the time, when that could not
+#: be read): a newer one is the owner granting it again from another process, which counts.
+_auto_withheld: dict[str, dict[str, int]] = {}
 
 #: Per store directory, the ids of granted records a raw-record writer read while the
-#: record could not be checked, and while :data:`_auto_withheld` is set those of every granted
-#: job a load that could check the record loaded. No save signs them unless their record was
+#: record could not be checked. No save signs them unless their record was
 #: already vouched, so a grant never checked is never signed. A raw-record writer keeps no job
-#: list, so a later load of the store that can check the record empties the set, unless
-#: :data:`_auto_withheld` is set. The writer's own save also gets its ids passed in
+#: list, so a later load of the store that can check the record empties the set.
+#: The writer's own save also gets its ids passed in
 #: (:func:`strip_unvouched_records`), so such a load in the middle of it changes nothing.
 _unchecked: dict[str, set[str]] = {}
 
@@ -242,7 +250,7 @@ def _vouch_path(store_dir: Path) -> Path:
 
 def auto_withheld() -> bool:
     """Whether auto must not fire: this process holds a grant it could not check, or a
-    save since start could not record its grants (:data:`_auto_withheld`)."""
+    store's record is not updated since a save that could not (:data:`_auto_withheld`)."""
     if _auto_withheld or any(_unchecked.values()):
         return True
     with _unchecked_guard:
@@ -254,10 +262,35 @@ def _warn_withheld() -> None:
         logger.warning("cron auto vouch: unreadable; jobs fire without auto approval")
 
 
-def _withhold() -> None:
-    global _auto_withheld
+def _withhold(store_dir: Path) -> dict[str, int]:
+    """Pause auto for *store_dir*; returns its unrecorded revocations, to update."""
     _warn_withheld()
-    _auto_withheld = True
+    return _auto_withheld.setdefault(str(store_dir), {})
+
+
+def _read_stamps(store_dir: Path) -> dict[str, int] | None:
+    """The grant stamps by job id (:data:`_GRANTS_FILE`); None when unreadable."""
+    try:
+        data = _document_of((vouch_dir(store_dir) / _GRANTS_FILE).read_bytes())
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    return {j: s for j, s in data.items() if type(s) is int} if isinstance(data, dict) else {}
+
+
+def _revoked_ids(store_dir: Path) -> set[str]:
+    """Ids of the jobs whose revocation the record does not hold yet, and that no other
+    process granted again since. A stamp that cannot be read leaves the job revoked."""
+    held = list(_auto_withheld.get(str(store_dir), {}).items())
+    stamps = (_read_stamps(store_dir) or {}) if held else {}
+    return {jid for jid, seen in held if stamps.get(jid, 0) <= seen}
+
+
+def _grant_of(record: dict[str, Any]) -> str:
+    """The job id and grant fields of *record*, as one comparable value."""
+    fields = ("id", "approval_mode", "owner_member_id", "owner_approval_mode")
+    return json.dumps([record.get(f) or "" for f in fields])
 
 
 def unchecked_job_ids(store_dir: Path, jobs: Iterable[Any]) -> set[str]:
@@ -306,7 +339,9 @@ def _vouch_lock(store_dir: Path, *, wait: bool = True) -> Iterator[bool]:
         fd = stack.enter_context(platform_compat.open_lock_file(vouch_dir(store_dir) / _LOCK_FILE))
     except OSError as exc:
         stack.close()
-        logger.warning("cron auto vouch: cannot open %s (%s)", _LOCK_FILE, exc)
+        # Text, not the exception: a kept log record would hold the save's frames, and with
+        # them the jobs it wrote, which stay withheld while they live (_unchecked_jobs).
+        logger.warning("cron auto vouch: cannot open %s (%s)", _LOCK_FILE, str(exc))
         raise _LockUnavailable(f"cannot open the vouch lock: {exc}") from exc
     deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
     with stack:
@@ -324,14 +359,16 @@ def _vouch_lock(store_dir: Path, *, wait: bool = True) -> Iterator[bool]:
 
 
 def vouch_digest(store_dir: Path) -> bytes:
-    """A digest of the vouch file's bytes, for the store's change check. Never raises."""
+    """A digest of the vouch file and the grant stamps, for the store's change check: a
+    load between a store write and its stamp is made again. Never raises."""
     try:
         raw = _vouch_path(store_dir).read_bytes()
     except FileNotFoundError:
         return b"missing"
     except OSError:
         return b"unreadable"
-    return hashlib.blake2b(raw, digest_size=16).digest()
+    stamps = json.dumps(_read_stamps(store_dir)).encode()
+    return hashlib.blake2b(raw + stamps, digest_size=16).digest()
 
 
 def _read_vouched(store_dir: Path) -> set[str] | None:
@@ -499,7 +536,7 @@ def unvouched_ids(store_dir: Path, records: list[Any], document: Any) -> set[str
                     ]
                     _write_vouched(store_dir, _granted_macs(key, kept, context))
                     return unearned
-        return {
+        return (granted & _revoked_ids(store_dir)) | {
             str(r.get("id"))
             for r in records
             if _granted(r) and _mac(key, r, context) not in vouched
@@ -535,27 +572,16 @@ def _log_stripped(ids: Iterable[str]) -> None:
         logger.debug("cron auto vouch: audit failed", exc_info=True)
 
 
-def _settle_unchecked(store_dir: Path, granted: Iterable[str]) -> None:
-    """After a load that could check the record: drop what raw-record writers could not
-    check, as a restart does. While :data:`_auto_withheld` is set, add *granted* instead,
-    never narrowing: another cached copy may hold a grant this load does not see."""
-    if _auto_withheld:
-        _unchecked.setdefault(str(store_dir), set()).update(granted)
-    else:
-        _unchecked.pop(str(store_dir), None)
-
-
 def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[str]:
     """Drop the grant of each loaded job whose record in *raw* is unvouched."""
     data = _document_of(raw)
     ids = unvouched_ids(store_dir, _jobs_of(data), data)
-    granted = [j for j in jobs if is_grant(j.approval_mode) or j.owner_member_id]
     if ids is None:
         # Kept as loaded and withheld while these job objects live (_unchecked_jobs).
         _warn_withheld()
-        hold_unchecked(store_dir, granted)
+        hold_unchecked(store_dir, jobs)
         return []
-    _settle_unchecked(store_dir, (j.id for j in granted))
+    _unchecked.pop(str(store_dir), None)  # every record was judged, as after a restart
     stripped = []
     for job in jobs:
         if job.id in ids:
@@ -646,8 +672,8 @@ def strip_unvouched_records(
     """
     records = _jobs_of(document)
     ids = unvouched_ids(store_dir, records, document)
-    granted = [str(r.get("id")) for r in records if _granted(r)]
     if ids is None:
+        granted = [str(r.get("id")) for r in records if _granted(r)]
         # A grant this load could not check is never signed by the save that follows
         # (a start-time migration's publish_store), until a load can check the record.
         _warn_withheld()
@@ -655,7 +681,7 @@ def strip_unvouched_records(
         if unchecked is not None:
             unchecked.update(granted)
         return []
-    _settle_unchecked(store_dir, granted)
+    _unchecked.pop(str(store_dir), None)  # every record was judged, as after a restart
     stripped = []
     for record in records:
         if isinstance(record, dict) and str(record.get("id")) in ids:
@@ -703,11 +729,24 @@ def publish_store(
         with _vouch_lock(store_dir):
             record = _read_record(store_dir)
             old, pending = (None, set()) if record is None else record
+            distrusted = unchecked & _revoked_ids(store_dir)
             new = {
                 mac
                 for jid, mac in macs.items()
-                if jid not in unchecked or (old is not None and mac in old and mac not in pending)
+                if jid not in unchecked
+                or (old is not None and mac in old - pending and jid not in distrusted)
             }
+            raw = path.read_bytes() if macs and path.exists() else None
+            before = _document_of(raw or b"")
+            was = _context_of(before)
+            held = {
+                _grant_of(r)
+                for r in _jobs_of(before)
+                if _granted(r) and _mac(key, r, was) in (old or ())
+            }
+            regranted = {
+                str(r.get("id")) for r in records if _granted(r) and _grant_of(r) not in held
+            } - unchecked
             revoke_only = old is not None and new <= old
             # Most saves change no grant, so they write nothing here.
             if old is None or revoke_only and (new != old or pending):
@@ -716,23 +755,49 @@ def publish_store(
                 _write_vouched(store_dir, old | new, old - new)
     except _CannotJudge as exc:
         logger.info("cron auto vouch: cannot read the vouch here; store saved unvouched")
-        if isinstance(exc, _LockUnavailable):
-            # Grants this save holds go unvouched, so none fires with auto until a
-            # restart with a usable lock, where an unvouched grant is turned off.
-            _withhold()
+        if not isinstance(exc, _LockUnavailable):
+            atomic_write(path, document, fsync=True)
+            return False
+        # Grants this save holds go unvouched, and one it revokes stays vouched, so
+        # none fires with auto until a save with a usable lock updates the record.
+        revoked = _withhold(store_dir)
+        before = _document_of(path.read_bytes()) if path.exists() else None
+        still = _granted_macs(key, _jobs_of(before), _context_of(before))
+        try:  # a job saved in another form the record vouches kept its grant
+            still |= _read_vouched(store_dir) or set()
+        except _CannotJudge:
+            pass
+        seen = _read_stamps(store_dir)
         atomic_write(path, document, fsync=True)
+        for jid in {str(r.get("id")) for r in _jobs_of(before) if _granted(r)}:
+            if macs.get(jid) not in still:
+                revoked[jid] = time.time_ns() if seen is None else seen.get(jid, 0)
         return False
     except Exception as exc:  # noqa: BLE001 - nothing was written yet
         raise VouchWriteFailed() from exc
+    stored = undone = False
     try:
         atomic_write(path, document, fsync=True)
-    except BaseException:
-        if old is not None and (new != old or pending):
-            try:  # the store kept its old records: put their record back
+        stored = True
+        if regranted:  # only once the store holds the grant: a failed save granted nothing
+            stamps = _read_stamps(store_dir) or {}
+            kept = {jid: stamp for jid, stamp in stamps.items() if jid in macs}
+            kept.update((j, max(time.time_ns(), stamps.get(j, 0) + 1)) for j in regranted)
+            atomic_write(vouch_dir(store_dir) / _GRANTS_FILE, json.dumps(kept), mode=0o600)
+    except BaseException as exc:
+        try:  # put the old store back, then its record
+            if stored and raw is None:
+                path.unlink()
+            elif stored and raw is not None:
+                atomic_write(path, raw, fsync=True)
+            if old is not None and (new != old or pending):
                 with _vouch_lock(store_dir):
                     _write_vouched(store_dir, old, pending)
-            except Exception:  # noqa: BLE001 - the store error is the one to raise
-                logger.warning("cron auto vouch: could not restore the record", exc_info=True)
+            undone = stored
+        except Exception:  # noqa: BLE001 - the first error is the one to raise
+            logger.warning("cron auto vouch: could not restore the record", exc_info=True)
+        if undone and isinstance(exc, Exception):
+            raise VouchWriteFailed() from exc
         raise
     if old is not None and not revoke_only:
         from kiro_crew.atomic_write import fsync_dir
@@ -750,7 +815,11 @@ def publish_store(
             # The replaced MACs stay marked pending in the record, so a load that
             # finds one withholds auto, here and after a restart, until a save prunes.
             logger.warning("cron auto vouch: could not drop replaced records", exc_info=True)
-            _withhold()
+            _withhold(store_dir).clear()  # each is pending in the record now, or signed anew
+            return True
+    # This record vouches nothing its store does not hold, so an earlier failed save of
+    # this store is made good. Jobs a load or save could not check stay held on their own.
+    _auto_withheld.pop(str(store_dir), None)
     return True
 
 
