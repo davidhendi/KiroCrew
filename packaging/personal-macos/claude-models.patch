@@ -1,0 +1,65 @@
+--- a/dist/session-model.js
++++ b/dist/session-model.js
+@@ -810,9 +810,20 @@
+  * running session's model list all pick their rows here. The result has the
+  * rows as `models`, and the SDK rows with the alias as `sdkModels`.
+  */
+-export async function sessionModelRows(sdkModels, settings, querySettings, narrow, resumedModel) {
++export async function sessionModelRows(sdkModels, settings, querySettings, narrow, resumedModel, cliSettings) {
+     const listed = aliasResumedModelRow(sdkModels, resumedModel);
+-    const { availableModels, modelOverrides } = settings.getModelSelectionSettings(querySettings);
++    // The running CLI reports the effective flag settings. Its model list can
++    // differ from the options the adapter passed before the CLI was running.
++    const sources = Array.isArray(cliSettings?.sources) ? cliSettings.sources : [];
++    const flag = sources.find((entry) => entry?.source === "flagSettings")?.settings;
++    const modelSettings = { ...querySettings };
++    if (Array.isArray(flag?.availableModels)) {
++        modelSettings.availableModels = flag.availableModels;
++    }
++    if (flag?.modelOverrides) {
++        modelSettings.modelOverrides = flag.modelOverrides;
++    }
++    const { availableModels, modelOverrides } = settings.getModelSelectionSettings(modelSettings);
+     if (!Array.isArray(availableModels))
+         return { models: narrow(listed, undefined), sdkModels: listed };
+     const allowed = await applyAvailableModelsAllowlist(listed, availableModels, modelOverrides, settings.getManagedDeniedModels());
+--- a/dist/model-list-refresh.js
++++ b/dist/model-list-refresh.js
+@@ -1,4 +1,5 @@
+ import { routedModels } from "./model-list.js";
++import { readQuerySettings } from "./query-settings.js";
+ import { createEnvForProvider, modelListFlagSettings, providerRouteSettings, sessionSettings, } from "./providers.js";
+ import { modelRows, sessionModelRows, withCurrentModelInfo, } from "./session-model.js";
+ /**
+@@ -26,7 +27,8 @@
+     const { query, config, settings, configured, resumedModel, logger, sessionId } = refresh;
+     const querySettings = sessionSettings(configured, providerRouteSettings(createEnvForProvider(config), config), settings);
+     await query.applyFlagSettings(modelListFlagSettings(querySettings));
+-    const { models, sdkModels } = await sessionModelRows((await query.initializationResult()).models, settings, querySettings, (allowed, beforeAllowlist) => routedModels(config, allowed, logger, beforeAllowlist), resumedModel);
++    const cliSettings = await readQuerySettings(query, logger);
++    const { models, sdkModels } = await sessionModelRows((await query.initializationResult()).models, settings, querySettings, (allowed, beforeAllowlist) => routedModels(config, allowed, logger, beforeAllowlist), resumedModel, cliSettings);
+     let current = currentModelId;
+     const first = models[0];
+     if (first !== undefined && !models.some((model) => model.value === current)) {
+--- a/dist/v1/acp-agent.js
++++ b/dist/v1/acp-agent.js
+@@ -8740,7 +8740,7 @@
+             // A resumed Fable 5.2 session lists Fable 5.2 as `fable`, as a new
+             // session does (see `aliasResumedModelRow`).
+             const resumedRowModel = creationOpts.resume !== undefined ? resumedModel : undefined;
+-            const { models: allowedModels, sdkModels } = await sessionModelRows(initializationResult.models, settingsManager, settings, (models, beforeAllowlist) => routedModels(resolvedProvider, models, this.logger, beforeAllowlist), resumedRowModel);
++            const { models: allowedModels, sdkModels } = await sessionModelRows(initializationResult.models, settingsManager, settings, (models, beforeAllowlist) => routedModels(resolvedProvider, models, this.logger, beforeAllowlist), resumedRowModel, cliSettings);
+             const models = await getAvailableModels(q, allowedModels, initializationResult.models, settingsManager, this.logger, creationOpts.resume !== undefined, sessionId, resumedModel, resolvedProvider?.listedModels !== undefined, cliSettings);
+             timing.phase("models");
+             // Resolve the current model's capabilities separately from the stable
+--- a/dist/v2/setup.js
++++ b/dist/v2/setup.js
+@@ -27,7 +27,7 @@
+ /** Claude Code's `get_settings` answer for this query (see `followQueryPolicy`). */
+ cliSettings) {
+     // A resumed Fable 5.2 session lists Fable 5.2 as `fable`, as a new session does.
+-    const { models: narrowed, sdkModels: listed } = await sessionModelRows(sdkModels, settings, configuredSettings, narrow, resumed?.model);
++    const { models: narrowed, sdkModels: listed } = await sessionModelRows(sdkModels, settings, configuredSettings, narrow, resumed?.model, cliSettings);
+     const models = await getAvailableModels(query, narrowed, sdkModels, settings, logger, resumed !== undefined, sessionId, resumed?.model, narrowedByProvider, cliSettings);
+     return { models, ...withCurrentModelInfo(narrowed, listed, models.currentModelId) };
+ }
