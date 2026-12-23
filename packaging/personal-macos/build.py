@@ -40,7 +40,7 @@ def build(released_app: Path, destination: Path, model: str) -> None:
     record = json.loads((kas / version / "install.json").read_text())
     node = (kas / version / record["node_bin"]).resolve(strict=True)
     relative_node = node.relative_to(kas.resolve())
-    node_version = subprocess.check_output([node, "--version"], text=True).strip()
+    node_version = subprocess.check_output([node, "--version"], encoding="utf-8").strip()
     if int(node_version.removeprefix("v").split(".")[0]) < 22:
         raise ValueError("This Claude adapter requires a release with bundled Node 22 or newer.")
 

@@ -1,12 +1,14 @@
 """Exercise the built launcher's bridge against two disposable local gateways."""
 
 import argparse
+import errno
 import json
 import os
 import select
+import shutil
 import subprocess
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,7 +31,7 @@ def start(profile, contents, root, stack):
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env=env,
-            text=True,
+            encoding="utf-8",
         )
     )
     stack.callback(process.stdin.close)
@@ -61,9 +63,23 @@ def request(process, profile, action):
     return url.port, result.get("session")
 
 
+@contextmanager
+def disposable_root():
+    directory = tempfile.TemporaryDirectory()
+    try:
+        yield Path(directory.name).resolve()
+    finally:
+        try:
+            directory.cleanup()
+        except OSError as exc:
+            if exc.errno != errno.ENOTEMPTY:
+                raise
+            # A final audit write can arrive while macOS removes the test profile.
+            shutil.rmtree(directory.name)
+
+
 def verify(app):
-    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
-        root = Path(directory).resolve()
+    with disposable_root() as root, ExitStack() as stack:
         bridges = {p: start(p, app / "Contents", root, stack) for p in ("claude", "codex")}
         first = {p: request(bridge, p, "sessions")[0] for p, bridge in bridges.items()}
         if first["claude"] == first["codex"]:

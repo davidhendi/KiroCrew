@@ -142,7 +142,7 @@ def new_login_link(port: int) -> str:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
-        text=True,
+        encoding="utf-8",
         timeout=60,
     )
     if result.returncode == 0:
