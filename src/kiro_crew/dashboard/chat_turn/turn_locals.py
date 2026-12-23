@@ -301,6 +301,9 @@ class _ChatTurn:
     _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
+    # The turn took a steer in and no text followed yet: ``_on_text_chunk`` opens the
+    # next text on a paragraph of its own when the segment already holds some.
+    _steer_break_owed: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"

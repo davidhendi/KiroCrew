@@ -164,6 +164,14 @@ async def _on_text_chunk(
         for _echo_ev, _echo_rel in _echo_replay:
             await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
         return None
+    if turn._steer_break_owed and event.text and not event.control_notice:
+        # The steer's own cut ran when it was sent, and the old answer went on after
+        # it. Put into the chunk itself, so the saved row, the raw copy and the wire
+        # all carry the same break.
+        turn._steer_break_owed = False
+        _before_steer = turn.assistant_text
+        if _before_steer.strip() and not _before_steer.endswith("\n\n"):
+            event = _event_with_text(event, text="\n\n" + event.text.lstrip("\n"))
     # The streamed delta is NOT written to the ledger. Redacting each
     # delta on its own cannot see a credential split across two of
     # them, and token-by-token streaming makes that split the common
