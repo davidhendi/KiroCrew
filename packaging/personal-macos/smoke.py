@@ -76,9 +76,10 @@ def verify(app):
         bridges["codex"].wait(timeout=40)
         if request(bridges["claude"], "claude", "sessions")[0] != first["claude"]:
             raise RuntimeError("Closing Codex disrupted Claude Code")
-        print(
-            "Two distinct gateways opened chats. Claude Code remained available after Codex exited."
-        )
+    subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+    print(
+        "Two distinct gateways opened chats and shut down independently. The app signature is valid."
+    )
 
 
 if __name__ == "__main__":

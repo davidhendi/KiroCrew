@@ -43,6 +43,7 @@ class ProfileTests(unittest.TestCase):
             for name in ("claude", "codex", "codex-acp"):
                 self.assertEqual(shutil.which(name), str(tools / name))
             self.assertEqual(shutil.which("node"), str(resources / "bin/node"))
+            self.assertEqual(os.environ["PYTHONDONTWRITEBYTECODE"], "1")
 
     def test_reopening_preserves_existing_settings(self):
         home = prepare_profile("kiro", "first-model", self.root)

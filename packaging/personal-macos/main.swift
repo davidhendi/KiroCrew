@@ -67,7 +67,6 @@ final class PrivateGateway {
         if profile == .kiro, let model = Bundle.main.object(forInfoDictionaryKey: "CrewKiroModel") as? String {
             task.arguments?.append(contentsOf: ["--model", model])
         }
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
         task.environment = env
         let requests = Pipe()
         let replies = Pipe()

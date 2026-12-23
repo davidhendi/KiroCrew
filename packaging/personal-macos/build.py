@@ -52,6 +52,26 @@ def build(released_app: Path, destination: Path, model: str) -> None:
         macos.mkdir()
         for source, name in [(runtime, "runtime"), (kas, "kas")]:
             subprocess.run(["ditto", source, resources / name], check=True)
+        # Gateway startup can import pip in a child interpreter that ignores the
+        # environment. Seal its bytecode with the rest of the app before the first run.
+        staged_runtime = resources / "runtime"
+        subprocess.run(
+            [
+                staged_runtime / "bin/python3.12",
+                "-I",
+                "-B",
+                "-m",
+                "compileall",
+                "-q",
+                "-f",
+                "--invalidation-mode",
+                "checked-hash",
+                "-s",
+                staged_runtime,
+                staged_runtime / "lib/python3.12/site-packages/pip",
+            ],
+            check=True,
+        )
         for name in ["gateway.py", "harness-picker.js"]:
             shutil.copyfile(SOURCE / name, resources / name)
         shutil.copyfile(contents / "Resources" / "icon.icns", resources / "icon.icns")

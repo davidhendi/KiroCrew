@@ -50,6 +50,8 @@ def prepare_profile(profile: str, model: str, profiles_root: Path) -> Path:
 def configure_runtime(profile: str, resources: Path) -> None:
     from kiro_crew.env import augmented_path
 
+    # Python subprocesses also need to keep caches out of the signed app.
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     bundled_bin = str(resources / "bin")
     os.environ.setdefault("KIROCREW_NODE_BIN_DIR", bundled_bin)
     os.environ["PATH"] = augmented_path(
