@@ -712,6 +712,82 @@ def test_re_picking_the_mode_it_already_holds_succeeds_during_a_turn(monkeypatch
     assert slot._mode_own_pick is True
 
 
+@pytest.mark.parametrize("flag", ["_trust", "_trust_reads"])
+@pytest.mark.parametrize("case", ["idle", "shared", "busy", "raced"])
+def test_a_pick_takes_over_from_a_cards_trust(tmp_path, monkeypatch, flag, case):
+    """A card's Trust leaves the key recorded and outranks it: the pick must still switch."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers, mode_scope
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.history import ConversationLog
+
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "approve_for_me_permitted", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_refresh_engine_support", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_profile_binds", lambda *_a: False)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: case == "busy")
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    monkeypatch.setattr(
+        chat_handlers, "_restart_for_approve_for_me", AsyncMock(return_value=case != "raced")
+    )
+    monkeypatch.setattr(mode_scope, "save_widening", AsyncMock(return_value=True))
+    sessions = MagicMock(count=0)
+    sessions.get_pid = MagicMock(return_value=None)
+    sessions.get_provider = MagicMock(return_value=None)
+    state = DashboardState(
+        sessions=sessions,
+        crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
+        lessons=MagicMock(load_all=MagicMock(return_value=[])),
+        start_time=0.0,
+        conversation_log=ConversationLog(base_dir=tmp_path),
+    )
+    slot = holder = state.get_or_create_slot("test")
+    key = chat_handlers.effective_session_key(slot)
+    if case == "shared":
+        # The card's slot is another one, linked to this session: it holds the mode off.
+        holder = state.get_or_create_slot("alias")
+        holder.linked_session_key = key
+    approve_for_me_keys(state).add(key)
+    setattr(holder, flag, True)
+    # The picker is offered the mode only where the route takes the pick.
+    monkeypatch.setattr(chat_handlers, "approve_for_me_engine_supported", lambda: True)
+    backend = next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))
+    offered = slot_effort._approve_for_me_field(state, slot, backend)
+    assert offered == ({} if case == "shared" else {"approve_for_me": False})
+    app = web.Application()
+    app["state"] = state
+    app.router.add_post(
+        "/api/chat/slots/{slot}/approve-for-me", chat_handlers.api_chat_slot_approve_for_me
+    )
+
+    async def _run() -> tuple[int, dict]:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": True})
+            return resp.status, await resp.json()
+
+    status, body = asyncio.run(_run())
+    if case == "idle":
+        assert (status, body) == (200, {"ok": True, "approve_for_me": True})
+    elif case == "shared":
+        assert (status, body["code"]) == (409, "approve_for_me_not_owners")
+    else:
+        assert (status, body["code"]) == (409, "turn_in_flight")
+    # Refused before any write, the grant stays; past it, the chat left the grant.
+    assert getattr(holder, flag) is (case in ("busy", "shared"))
+    # A turn that raced the restart leaves the chat on Normal, not on this mode.
+    assert (key in approve_for_me_keys(state)) is (case != "raced")
+
+
 def test_a_task_profile_bound_to_the_slots_agent_holds_it_off(_permitted, monkeypatch):
     monkeypatch.setattr(_permitted, "profile_binds", lambda _key, agent="": agent == "researcher")
     slot = _slot("dashboard:1")

@@ -366,6 +366,7 @@ from kiro_crew.dashboard.chat_api.slot_detail import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_discard import api_chat_slot_discard  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _approve_for_me_field,
+    _approve_for_me_offered_on_session,
     _configured_backend_for_slot,
     _effort_unapplied_fields,
     _inherited_effort,

@@ -931,6 +931,19 @@ async def api_chat_slot_auto_mode(request: web.Request) -> web.Response:
     )
 
 
+def _approve_for_me_offered_on_session(state: DashboardState, session_key: str) -> bool:
+    """Whether the owner drives every slot on *session_key*.
+
+    Turns no person at the dashboard sent keep Crew's own checks. One such slot
+    holds the mode off for every slot on its session (``owner_allows``).
+    """
+    return all(
+        approve_for_me_offered_on(slot)
+        for slot in list(state._slots.values())
+        if effective_session_key(slot) == session_key
+    )
+
+
 def _approve_for_me_field(state: DashboardState, slot: _ChatSlot, backend: str) -> dict[str, bool]:
     """``{"approve_for_me": <on?>}`` for a slot on a harness that offers it, else ``{}``.
 
@@ -939,10 +952,11 @@ def _approve_for_me_field(state: DashboardState, slot: _ChatSlot, backend: str) 
     """
     if (
         backend not in ACP_BACKENDS_APPROVE_FOR_ME
-        or not approve_for_me_offered_on(slot)
         or not approve_for_me_engine_supported()
+        or not _approve_for_me_offered_on_session(state, effective_session_key(slot))
     ):
-        # An engine not known to send its verdict to Crew gets no row at all.
+        # An engine not known to send its verdict to Crew gets no row at all, nor
+        # does a session the route refuses.
         return {}
     return {"approve_for_me": approve_for_me_reads_on(state, effective_session_key(slot))}
 
@@ -1044,8 +1058,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             backend = provider.capabilities.backend
         else:
             backend = await _configured_backend_for_slot(slot)
-        if enabled and not approve_for_me_offered_on(slot):
-            # Turns no person at the dashboard sent keep Crew's own checks.
+        if enabled and not _approve_for_me_offered_on_session(state, session_key):
             return web.json_response(
                 {
                     "error": "approve for me is offered only on a chat you drive here",
@@ -1082,6 +1095,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
+        if enabled and mode_scope._holds_trust(slot):
+            # A card's Trust or Reads leaves the key and outranks it: this pick
+            # still has a mode to change, and a failed one leaves the key off.
+            was_on = False
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
